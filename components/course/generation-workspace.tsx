@@ -624,7 +624,6 @@ export function GenerationWorkspace({ initialCourse }: { initialCourse: Course }
                   <span className="panel__icon" aria-hidden="true"><Target /></span>
                   <div>
                     <h2 id="brief-title">系统采用的课程要求</h2>
-                    <p>{course.briefResolution.status === "resolved" ? "已结合课程描述与设置确定" : "初步推断，生成大纲时会进一步确定"}</p>
                   </div>
                 </div>
                 <div className="panel__actions">

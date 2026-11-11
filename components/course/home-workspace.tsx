@@ -372,7 +372,6 @@ export function HomeWorkspace({
               <br />
               编排成一堂<mark>课</mark>。
             </h1>
-            <p className="lead">输入教学主题或上传讲义，AI 先拟定可审核的课程大纲，再逐场生成讲解课件、互动实验和随堂测验，最后在课堂中分段讲解。</p>
             <ol className="flow-steps">
               {flowSteps.map(({ icon: Icon, title, text }, index) => (
                 <li key={title}>
@@ -395,7 +394,6 @@ export function HomeWorkspace({
               <span className="composer__icon" aria-hidden="true"><WandSparkles /></span>
               <div>
                 <h2 id="composer-title">新建一门课</h2>
-                <p>只需一个主题，其余要求都可以稍后调整。</p>
               </div>
             </header>
             <fieldset className="material-course-fields" disabled={submitting || pendingDraft !== null}>
@@ -435,7 +433,6 @@ export function HomeWorkspace({
                     ))}
                   </div>
                 </div>
-                <p className="composer-estimate"><Clock aria-hidden="true" />每个场景是一页讲解、一次互动或一组测验</p>
               </div>
               <details className="disclosure">
                 <summary>
@@ -583,7 +580,6 @@ export function HomeWorkspace({
           <div className="library-head">
             <div>
               <h2 id="library-title">我的课程</h2>
-              <p>{courses.length ? `共 ${courses.length} 门课程，已生成的课程可直接进入课堂。` : "创建的课程会保存在这里，服务重启后也能继续。"}</p>
             </div>
             <div className="library-tools">
               {courses.length > 0 ? (

@@ -10,7 +10,7 @@ export default function SettingsPage() {
           <div>
             <p className="eyebrow">运行观测</p>
             <h1>用量统计</h1>
-            <p>查看课程生成运行、模型调用和 token 消耗。这里只记录运行事实，不评价课程内容质量。</p>
+            <p>查看课程生成运行、模型调用和 token 消耗。</p>
           </div>
         </section>
         <UsageDashboard />

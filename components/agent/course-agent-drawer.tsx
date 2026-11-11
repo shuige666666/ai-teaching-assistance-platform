@@ -628,7 +628,7 @@ export function CourseAgentDrawer(props: Props) {
         />
         <header className="agent-drawer__head">
           <div className="agent-drawer__head-content">
-            <div className="agent-drawer__title"><span className="agent-drawer__avatar" aria-hidden="true"><Bot /></span><div><h2>对话式修订</h2><small>AI 课程助手 · 先读取课程，再按你的意见修改</small></div></div>
+            <div className="agent-drawer__title"><span className="agent-drawer__avatar" aria-hidden="true"><Bot /></span><div><h2>对话式修订</h2><small>AI 课程助手</small></div></div>
             <div className="agent-session-area">
               <div className="agent-session-controls">
                 <button ref={sessionPickerRef} type="button" className="agent-session-picker" disabled={!session || sessionActionPending} onClick={() => { setSessionMenuOpen((open) => !open); setSessionActionsId(null); setSessionDeleteTarget(null); }}>
@@ -684,7 +684,7 @@ export function CourseAgentDrawer(props: Props) {
           {!loading && latestRun?.status === "interrupted" ? <p className="agent-session-notice" role="status">上一轮请求已中断，历史消息仍保留；可以从当前课程状态继续讨论。</p> : null}
           {!loading && contextInfo && contextInfo.omittedMessageCount > 0 ? <p className="agent-context-notice" role="status">较早的 {contextInfo.omittedMessageCount} 轮对话本次未发送给模型，数据库历史仍保留。</p> : null}
           {!loading && latestRun && runSummary(latestRun) ? <p className="agent-run-summary">最近运行 · {runSummary(latestRun)} · {latestRun.metrics?.totalDurationMs ? `${(latestRun.metrics.totalDurationMs / 1000).toFixed(1)}s` : "耗时未知"}</p> : null}
-          {!loading && messages.length === 0 && liveBlocks.length === 0 ? <div className="agent-empty"><span className="agent-empty__icon" aria-hidden="true"><MessagesSquare /></span><strong>从课程本身开始讨论</strong><p>可以询问内容，也可以要求对当前页做精确修改。助手会先读取真实课程，再决定是否调用工具。</p><div className="agent-suggestions">{agentSuggestions.map((item) => <button type="button" key={item} disabled={!session || session.status !== "idle"} onClick={() => props.onDraftChange(item)}>{item}</button>)}</div></div> : null}
+          {!loading && messages.length === 0 && liveBlocks.length === 0 ? <div className="agent-empty"><span className="agent-empty__icon" aria-hidden="true"><MessagesSquare /></span><strong>从课程本身开始讨论</strong><p>询问课程内容或修订课程页面</p><div className="agent-suggestions">{agentSuggestions.map((item) => <button type="button" key={item} disabled={!session || session.status !== "idle"} onClick={() => props.onDraftChange(item)}>{item}</button>)}</div></div> : null}
           {messages.map((message) => {
             if (message.role === "user" && "text" in message.content) {
               const userContent = message.content as Extract<AgentMessage["content"], { text: string }>;
