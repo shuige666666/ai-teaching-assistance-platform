@@ -13,6 +13,8 @@
 
 ## 当前状态
 
+2026-12-07 课堂侧边对话升级为「智能对话」双模式：顶栏与抽屉统一更名为「智能对话」，同一侧栏与会话历史支持切换 **「答疑讲解」**（默认，只读）与 **「课程修订」**，零数据库迁移。答疑模式在服务端物理屏蔽写工具并注入 `CourseBrief`、紧凑目录与当前页精简内容/讲稿；新增只读工具 `read_materials` 查阅课程参考材料原文；正文 Markdown 接入 KaTeX 数学公式渲染（不开放原始 HTML）；同步修复中文 IME 回车误发、流式末帧 `usage` 丢包与跨富文本搜索，并清理 M10 遗留旧「修订本场」弹窗死代码。细节与验证见 [M12 方案](docs/stage-plans/m12-conversational-course-revision-agent-plan.md) 与 [当前开发状态](docs/07-development-status.md)。
+
 2026-11-01 新增幻灯片分段讲解与画面联动：`scene-slide.v2.6` 在同一次调用中生成分段讲稿及元素临时引用，服务端映射为正式 ID；课堂支持段落定位、上一段／下一段、重听及随播放状态变化的元素高亮。旧课程继续单段播放，无需数据库迁移。设计、使用方式、开发记录和验证限制见 [分段讲解与画面联动](docs/stage-plans/segmented-narration.md)。
 
 2026-10-24 新增教学材料驱动生成：主页或大纲页可上传文字型 PDF、Markdown、TXT，PDF 可指定页码范围。材料原文独立保存至 MySQL，大纲规划各页来源，slide/quiz/interactive 生成、重试、修订和 Agent 插页均经服务层读取原文；课堂可查看本页生成时参考的文件及片段。部署前运行 `pnpm db:migrate` 应用 `009_course_materials.sql`。使用方式、预算、来源语义和验收证据见 [教学材料驱动生成](docs/stage-plans/material-driven-generation.md)。
@@ -90,7 +92,7 @@ components/
   renderers/                     # [M1 已实现] slide / quiz / code 固定渲染器
   slides/                        # [M8 已实现，v2.2 扩展] 只读 SlideCanvas 与 text/shape/line/code/chart/table Renderer
   interactive/                   # [M9 已实现] sandbox iframe 宿主与消息桥
-  agent/                         # [M12.0～12.4 已实现] 可调宽智能修订侧栏、Markdown 回答、会话管理与思考/工具卡片
+  agent/                         # [M12 已实现] 可调宽「智能对话」侧栏（答疑讲解 / 课程修订双模式）、Markdown+KaTeX 回答、会话管理与思考/工具卡片
   settings/                      # [运行指标增强] 用量摘要、趋势、模型与最近运行
   editor/                        # [MX 按需候选] 在 SlideCanvas 上叠加 PPT 式编辑交互
 lib/

@@ -3,8 +3,8 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import {
-  Bot, ChevronLeft, ChevronRight, CircleAlert, ListChecks, LogOut, Pause, Play, Presentation, Puzzle, RotateCcw, SquarePen,
-  TriangleAlert, Volume2, VolumeX, X,
+  Bot, ChevronLeft, ChevronRight, ListChecks, LogOut, Pause, Play, Presentation, Puzzle, RotateCcw, SquarePen,
+  TriangleAlert, Volume2, VolumeX,
 } from "lucide-react";
 import { CourseAgentDrawer } from "@/components/agent/course-agent-drawer";
 import { Brand } from "@/components/layout/app-header";
@@ -51,10 +51,6 @@ export function ClassroomRuntime({ course: initialCourse }: { course: Course }) 
   const narrationPanelWidthLoaded = useRef(false);
   const narrationResize = useRef<{ pointerId: number; startX: number; startWidth: number; cursor: string; userSelect: string } | null>(null);
   const [regenerating, setRegenerating] = useState(false);
-  const [regenerationOpen, setRegenerationOpen] = useState(false);
-  const [regenerationInstruction, setRegenerationInstruction] = useState("");
-  const [quizDeletionConfirmed, setQuizDeletionConfirmed] = useState(false);
-  const [manualRegenerationError, setManualRegenerationError] = useState<string | null>(null);
   const [quizEditorOpen, setQuizEditorOpen] = useState(false);
   const regenerationRequest = useRef<AbortController | null>(null);
   const [sceneIndex, setSceneIndex] = useState(0);
@@ -141,8 +137,8 @@ export function ClassroomRuntime({ course: initialCourse }: { course: Course }) 
     setNarrationPanelWidth((current) => clampNarrationPanelWidth(current + (event.key === "ArrowLeft" ? 16 : -16)));
   }
 
-  /** 两个外部入口共用等待与刷新反馈，但只向对应接口提交其所需字段。 */
-  async function replaceScene(mode: "revise" | "regenerate", options: { instruction?: string; runtimeError?: string; confirmQuizAttemptDeletion?: boolean }) {
+  /** 互动页运行失败降级时调用独立重生成接口，成功后整页刷新读取最新课程。 */
+  async function regenerateInteractiveScene(runtimeError?: string) {
     if (regenerationRequest.current) return;
     const controller = new AbortController();
     regenerationRequest.current = controller;
@@ -150,12 +146,11 @@ export function ClassroomRuntime({ course: initialCourse }: { course: Course }) 
     setContinuousPlay(false);
     playback.pause();
     try {
-      const response = await fetch(`/api/courses/${course.id}/scenes/${scene.outlineId}/${mode}`, {
+      const response = await fetch(`/api/courses/${course.id}/scenes/${scene.outlineId}/regenerate`, {
         method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
         body: JSON.stringify({
           expectedRevision: course.revision,
-          ...(mode === "revise" ? { instruction: options.instruction?.slice(0, 500), confirmQuizAttemptDeletion: options.confirmQuizAttemptDeletion ?? false } : {}),
-          ...(mode === "regenerate" ? { runtimeError: options.runtimeError?.slice(0, 500) } : {}),
+          runtimeError: runtimeError?.slice(0, 500),
         }),
       });
       const payload = await response.json() as { data?: { course: Course }; error?: { code?: string; message?: string; requestId?: string } };
@@ -163,9 +158,6 @@ export function ClassroomRuntime({ course: initialCourse }: { course: Course }) 
         throw new Error(`${payload.error?.code ?? "REGENERATION_FAILED"}：${payload.error?.message ?? "重新生成失败"}${payload.error?.requestId ? `（请求 ${payload.error.requestId}）` : ""}`);
       }
       controller.signal.throwIfAborted();
-      setRegenerationOpen(false);
-      setRegenerationInstruction("");
-      setQuizDeletionConfirmed(false);
       // 提交完成后整页重新读取 MySQL，避免局部状态遗漏新场景的 Action 或作答关联。
       window.location.reload();
     } catch (error) {
@@ -175,27 +167,10 @@ export function ClassroomRuntime({ course: initialCourse }: { course: Course }) 
         const payload = await refreshed.json() as { course?: Course };
         if (refreshed.ok && payload.course) setCourse(payload.course);
       } catch { /* 保留本地旧课程，提示用户刷新核对。 */ }
-      const actionName = mode === "revise" ? "修订" : "重新生成";
-      throw new Error(controller.signal.aborted ? "已取消本次等待，请刷新核对状态后再试。原内容不会在新结果提交前被删除。" : `${error instanceof Error ? error.message : `${actionName}失败`}。未成功提交的新结果不会替换原场景。`);
+      throw new Error(controller.signal.aborted ? "已取消本次等待，请刷新核对状态后再试。原内容不会在新结果提交前被删除。" : `${error instanceof Error ? error.message : "重新生成失败"}。未成功提交的新结果不会替换原场景。`);
     } finally {
       regenerationRequest.current = null;
       setRegenerating(false);
-    }
-  }
-
-  /** 从课堂修订面板提交用户意见；quiz 必须先明确确认清理旧作答。 */
-  async function submitManualRegeneration(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setManualRegenerationError(null);
-    // 关闭输入面板后让课堂继续可见，按钮区域承担后台请求的反馈。
-    setRegenerationOpen(false);
-    try {
-      await replaceScene("revise", {
-        instruction: regenerationInstruction.trim() || undefined,
-        confirmQuizAttemptDeletion: scene.type === "quiz" ? quizDeletionConfirmed : false,
-      });
-    } catch (error) {
-      setManualRegenerationError(error instanceof Error ? error.message : "重新生成失败，原场景已保留");
     }
   }
 
@@ -328,12 +303,12 @@ export function ClassroomRuntime({ course: initialCourse }: { course: Course }) 
             type="button"
             role="switch"
             aria-checked={agentOpen}
-            aria-label="智能修订"
-            title="用对话方式修改当前课程"
+            aria-label="智能对话"
+            title="打开智能对话：答疑讲解或修订当前课程"
             onClick={() => setAgentOpen((current) => !current)}
           >
             <Bot aria-hidden="true" />
-            <span className="classroom-agent-switch__label">智能修订</span>
+            <span className="classroom-agent-switch__label">智能对话</span>
             <span className="classroom-agent-switch__track" aria-hidden="true"><i /></span>
           </button>
           <SceneMaterialSources key={scene.id} scene={scene} />
@@ -384,7 +359,7 @@ export function ClassroomRuntime({ course: initialCourse }: { course: Course }) 
             onQuizSubmit={submitQuiz}
             onQuizCompleted={playback.completeLearner}
             onInteractiveCompleted={playback.completeLearner}
-            onInteractiveRegenerate={(runtimeError) => replaceScene("regenerate", { runtimeError })}
+            onInteractiveRegenerate={(runtimeError) => regenerateInteractiveScene(runtimeError)}
             onCancelRegeneration={() => regenerationRequest.current?.abort()}
           />
         </section>
@@ -433,29 +408,9 @@ export function ClassroomRuntime({ course: initialCourse }: { course: Course }) 
             />
           ) : <blockquote tabIndex={0} aria-label="当前场景讲解文本，可上下滚动">{speech?.type === "speech" ? speech.text : "当前场景没有讲解动作。"}</blockquote>}
           {scene.type === "quiz" ? <button className="btn btn--secondary btn--block scene-quiz-edit-toggle" type="button" disabled={regenerating} onClick={() => setQuizEditorOpen(true)}><SquarePen aria-hidden="true" />手动调整题目</button> : null}
-          {regenerating ? <p className="scene-regenerate-status" role="status"><span className="spinner" aria-hidden="true" />正在修订当前场景…</p> : null}
-          {!regenerating && manualRegenerationError ? <p className="scene-regenerate-status is-error" role="alert"><CircleAlert aria-hidden="true" />{manualRegenerationError}</p> : null}
+          {regenerating ? <p className="scene-regenerate-status" role="status"><span className="spinner" aria-hidden="true" />正在重新生成当前互动…</p> : null}
         </aside>
       </div>
-
-      {regenerationOpen ? (
-        <div className="scene-regeneration-backdrop" role="presentation">
-          <section className="scene-regeneration-dialog dialog" role="dialog" aria-modal="true" aria-labelledby="scene-regeneration-title">
-            <header className="dialog-head"><div><p className="eyebrow">修订 · {sceneTypes[scene.type].label}</p><h2 id="scene-regeneration-title">修订本场</h2></div><button className="icon-btn" type="button" aria-label="关闭修订面板" disabled={regenerating} onClick={() => setRegenerationOpen(false)}><X aria-hidden="true" /></button></header>
-            <form className="dialog-body" onSubmit={submitManualRegeneration}>
-              <p className="form-note">新内容完整生成并保存成功后才会替换当前场景；失败、取消或版本冲突都会保留原内容。</p>
-              <label className="field" htmlFor="scene-regeneration-instruction"><span>修改意见 <small className="field-optional">必填 · 最多 500 字</small></span></label>
-              <textarea id="scene-regeneration-instruction" className="input" maxLength={500} value={regenerationInstruction} disabled={regenerating} onChange={(event) => setRegenerationInstruction(event.target.value)} placeholder="例如：减少文字，增加一个贴近实际开发的案例，并突出关键结论。" />
-              <div className="scene-regeneration-count">{regenerationInstruction.length} / 500</div>
-              {scene.type === "quiz" ? (
-                <label className="confirm-check"><input type="checkbox" checked={quizDeletionConfirmed} disabled={regenerating} onChange={(event) => setQuizDeletionConfirmed(event.target.checked)} /><span><strong>确认清理本场旧作答记录</strong><small>新测验的问题和选项会使用新的 ID，旧作答不能继续对应。</small></span></label>
-              ) : null}
-              {manualRegenerationError ? <p className="notice notice--danger" role="alert"><CircleAlert aria-hidden="true" />{manualRegenerationError}</p> : null}
-              <footer className="dialog-foot"><button className="btn btn--ghost" type="button" disabled={regenerating} onClick={() => setRegenerationOpen(false)}>保留原场景</button><button className="btn btn--primary" type="submit" disabled={regenerating || !regenerationInstruction.trim() || (scene.type === "quiz" && !quizDeletionConfirmed)}>{regenerating ? "正在修订…" : "确认修订"}</button></footer>
-            </form>
-          </section>
-        </div>
-      ) : null}
 
       {quizEditorOpen && scene.type === "quiz" ? <QuizEditDialog scene={scene} onClose={() => setQuizEditorOpen(false)} onSave={saveQuizQuestions} /> : null}
 

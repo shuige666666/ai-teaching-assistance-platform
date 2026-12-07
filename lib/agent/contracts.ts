@@ -1,9 +1,13 @@
 import { z } from "zod";
 
+export const AgentModeSchema = z.enum(["tutor", "revise"]);
+export type AgentMode = z.infer<typeof AgentModeSchema>;
+
 export const AgentMessageInputSchema = z.object({
   text: z.string().trim().min(1).max(4_000),
   currentSceneId: z.string().min(1).optional(),
   courseRevision: z.number().int().nonnegative(),
+  mode: AgentModeSchema.default("tutor"),
 }).strict();
 
 export const AgentSessionCreateInputSchema = z.object({ currentSceneId: z.string().min(1).optional() }).strict();
@@ -21,7 +25,7 @@ export type AgentModelEvent =
   | { type: "text_delta"; text: string }
   | { type: "tool_call_delta"; index: number; id?: string; name?: string; argumentsDelta?: string }
   | { type: "finish"; finishReason?: string; usage?: { inputTokens?: number; outputTokens?: number } };
-export interface AgentTurnInput { requestId: string; systemPrompt: string; messages: AgentModelMessage[]; tools: AgentToolDefinition[]; signal: AbortSignal }
+export interface AgentTurnInput { requestId: string; systemPrompt: string; messages: AgentModelMessage[]; tools: AgentToolDefinition[]; signal: AbortSignal; temperature?: number }
 export interface AgentAdapter { streamTurn(input: AgentTurnInput): AsyncIterable<AgentModelEvent> }
 
 export type AgentThinkingBlock = { type: "thinking"; id: string; text: string; durationMs: number; modelTurn: number };
@@ -72,7 +76,7 @@ export type AgentRunMetrics = {
 };
 export type AgentMessage = {
   id: string; sessionId: string; runId?: string; sequence: number; role: "user" | "assistant";
-  content: { text: string; currentSceneId?: string; courseRevision?: number } | { blocks: AgentContentBlock[] };
+  content: { text: string; currentSceneId?: string; courseRevision?: number; mode?: AgentMode } | { blocks: AgentContentBlock[] };
   createdAt: number;
 };
 export type AgentRun = {

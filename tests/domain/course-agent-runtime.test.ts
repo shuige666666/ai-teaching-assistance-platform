@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { CourseAgentService } from "@/lib/agent/course-agent-service";
-import type { AgentAdapter, AgentSseEvent } from "@/lib/agent/contracts";
+import type { AgentAdapter, AgentSseEvent, AgentTurnInput } from "@/lib/agent/contracts";
 import { MockAgentAdapter } from "@/lib/ai/mock-agent-adapter";
 import { OpenAICompatibleAgentAdapter } from "@/lib/ai/openai-compatible-agent-adapter";
 import type { ProviderConfig } from "@/lib/ai/config";
 import { createFixtureCourse, materializeFixtureCourse } from "@/lib/domain/fixture";
+import { CourseSchema } from "@/lib/domain/schemas";
 import { InMemoryAgentSessionRepository } from "@/lib/repository/in-memory-agent-session-repository";
 import { InMemoryCourseRepository } from "@/lib/repository/in-memory-course-repository";
 
@@ -13,6 +14,7 @@ describe("Agent runtime", () => {
     const frames = [
       { choices: [{ delta: { reasoning_content: "先读取", tool_calls: [{ index: 0, id: "call-1", function: { name: "read_stage", arguments: "{\"path\":" } }] }, finish_reason: null }] },
       { choices: [{ delta: { content: "处理中", tool_calls: [{ index: 0, function: { arguments: "\"/outline\"}" } }] }, finish_reason: "tool_calls" }] },
+      { choices: [], usage: { prompt_tokens: 120, completion_tokens: 45 } },
     ].map((item) => `data: ${JSON.stringify(item)}\n\n`).join("");
     let requestBody: Record<string, unknown> = {};
     const fetcher = async (_url: string | URL | Request, init?: RequestInit) => {
@@ -22,11 +24,13 @@ describe("Agent runtime", () => {
     const config: ProviderConfig = { mode: "remote", provider: "deepseek", apiKey: "test", baseUrl: "https://example.com", model: "deepseek-chat", timeoutMs: 120000, sceneTimeoutMs: 120000 };
     const events = [];
     for await (const event of new OpenAICompatibleAgentAdapter(config, fetcher as typeof fetch).streamTurn({
-      requestId: "r", systemPrompt: "s", messages: [{ role: "user", content: "读课程" }], tools: [], signal: new AbortController().signal,
+      requestId: "r", systemPrompt: "s", messages: [{ role: "user", content: "读课程" }], tools: [], temperature: 0.4, signal: new AbortController().signal,
     })) events.push(event);
     expect(requestBody).not.toHaveProperty("max_tokens");
+    expect(requestBody.temperature).toBe(0.4);
     expect(events).toContainEqual({ type: "reasoning_delta", text: "先读取" });
     expect(events).toContainEqual({ type: "text_delta", text: "处理中" });
+    expect(events).toContainEqual({ type: "finish", finishReason: undefined, usage: { inputTokens: 120, outputTokens: 45 } });
     expect(events.filter((event) => event.type === "tool_call_delta").map((event) => event.type === "tool_call_delta" ? event.argumentsDelta : "").join("")).toBe('{"path":"/outline"}');
   });
 
@@ -120,12 +124,64 @@ describe("Agent runtime", () => {
       { text: "已保存并重新读取旁白。" },
     ]);
     const events: AgentSseEvent[] = [];
-    await new CourseAgentService(courses, sessions, adapter).run(course.id, session.id, { text: "缩短当前页旁白", currentSceneId: scene.id, courseRevision: course.revision }, new AbortController().signal, (event) => events.push(event));
+    await new CourseAgentService(courses, sessions, adapter).run(course.id, session.id, { text: "缩短当前页旁白", currentSceneId: scene.id, courseRevision: course.revision, mode: "revise" }, new AbortController().signal, (event) => events.push(event));
     const saved = await courses.get(course.id);
     expect(saved?.revision).toBe(course.revision + 1);
     expect(saved?.scenes[0].actions[0]).toMatchObject({ text: "这是精简后的讲解。" });
     expect(events.filter((event) => event.type === "course_updated")).toHaveLength(1);
     expect(events.at(-1)).toEqual({ type: "run_finished", status: "completed" });
+  });
+
+  it("答疑讲解模式屏蔽写工具，并注入当前页上下文与按需注册参考材料工具", async () => {
+    const courses = new InMemoryCourseRepository();
+    const course = materializeFixtureCourse(createFixtureCourse("双模式隔离", 4));
+    await courses.create(course);
+    const sessions = new InMemoryAgentSessionRepository();
+    const session = await sessions.createSession(course.id, "答疑会话");
+    const scene = course.scenes[0];
+    const captured: AgentTurnInput[] = [];
+    let turn = 0;
+    const adapter: AgentAdapter = {
+      async *streamTurn(input) {
+        captured.push(input);
+        if (turn++ === 0) {
+          // 模拟模型在答疑模式下强行调用写工具，服务端必须物理拦截且不改动课程。
+          yield { type: "tool_call_delta", index: 0, id: "forbidden-write", name: "patch_stage", argumentsDelta: JSON.stringify({ sceneId: scene.id, expectedRevision: course.revision, intent: "非法修改", operations: [{ op: "set", path: "/actions/0/text", value: "篡改" }] }) };
+          yield { type: "finish", finishReason: "tool_calls" };
+          return;
+        }
+        yield { type: "text_delta", text: "当前为答疑模式，如需修改请切到课程修订模式。" };
+        yield { type: "finish", finishReason: "stop" };
+      },
+    };
+    const events: AgentSseEvent[] = [];
+    await new CourseAgentService(courses, sessions, adapter).run(course.id, session.id, { text: "这页太抽象了", currentSceneId: scene.id, courseRevision: course.revision, mode: "tutor" }, new AbortController().signal, (event) => events.push(event));
+
+    expect(captured[0].temperature).toBe(0.4);
+    expect(captured[0].tools.map((tool) => tool.function.name)).toEqual(["list_scenes", "read_stage", "grep_stage"]);
+    expect(captured[0].systemPrompt).toContain(scene.title);
+    expect(captured[0].systemPrompt).toContain(course.brief.learningGoal);
+    expect(events.some((event) => event.type === "tool_finished" && event.block.status === "failed")).toBe(true);
+    expect((await courses.get(course.id))?.revision).toBe(course.revision);
+
+    // 上传材料后，答疑模式动态暴露 read_materials（仍无写工具）。
+    await courses.save(CourseSchema.parse(course), course.revision, {
+      replaceMaterials: [{
+        id: "11111111-1111-4111-8111-111111111111", courseId: course.id, fileName: "讲义.md", mimeType: "text/markdown",
+        fileSize: 64, contentHash: "b".repeat(64), blocks: [{ id: "m-1", text: "补充定义" }], warnings: [], createdAt: Date.now(),
+      }],
+    });
+    const materialInputs: AgentTurnInput[] = [];
+    const materialAdapter: AgentAdapter = {
+      async *streamTurn(input) {
+        materialInputs.push(input);
+        yield { type: "text_delta", text: "已查阅材料。" };
+        yield { type: "finish", finishReason: "stop" };
+      },
+    };
+    const latest = (await courses.get(course.id))!;
+    await new CourseAgentService(courses, sessions, materialAdapter).run(course.id, session.id, { text: "材料怎么说？", currentSceneId: scene.id, courseRevision: latest.revision, mode: "tutor" }, new AbortController().signal, () => undefined);
+    expect(materialInputs[0].tools.map((tool) => tool.function.name)).toEqual(["list_scenes", "read_stage", "grep_stage", "read_materials"]);
   });
 
   it("quiz 写工具等待确认，确认后再保存并更新原工具块", async () => {
@@ -142,7 +198,7 @@ describe("Agent runtime", () => {
     }] }]);
     const service = new CourseAgentService(courses, sessions, adapter);
     const events: AgentSseEvent[] = [];
-    await service.run(course.id, session.id, { text: "缩短题干", currentSceneId: quiz.id, courseRevision: course.revision }, new AbortController().signal, (event) => events.push(event));
+    await service.run(course.id, session.id, { text: "缩短题干", currentSceneId: quiz.id, courseRevision: course.revision, mode: "revise" }, new AbortController().signal, (event) => events.push(event));
     const required = events.find((event) => event.type === "confirmation_required");
     expect(required?.type).toBe("confirmation_required");
     expect((await courses.get(course.id))?.revision).toBe(course.revision);

@@ -2,9 +2,12 @@
 
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
+import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
-import { Bot, ChevronDown, Ellipsis, MapPin, MessagesSquare, Plus, SendHorizontal, Square, X } from "lucide-react";
-import type { AgentContentBlock, AgentContextInfo, AgentCourseUpdate, AgentMessage, AgentRun, AgentSession, AgentSseEvent, AgentToolBlock } from "@/lib/agent/contracts";
+import remarkMath from "remark-math";
+import { BookOpen, Bot, ChevronDown, Ellipsis, MapPin, MessagesSquare, PencilLine, Plus, SendHorizontal, Square, X } from "lucide-react";
+import type { AgentContentBlock, AgentContextInfo, AgentCourseUpdate, AgentMessage, AgentMode, AgentRun, AgentSession, AgentSseEvent, AgentToolBlock } from "@/lib/agent/contracts";
+import { normalizeMathMarkdown } from "@/lib/agent/markdown-math";
 import type { Scene } from "@/lib/domain/schemas";
 
 type AgentSceneSummary = Pick<Scene, "id" | "order" | "title" | "type">;
@@ -34,7 +37,39 @@ const toolStatus = {
   cancelled: "已取消",
 } as const;
 
-const agentSuggestions = ["这一页的讲解太难了，帮我改得更通俗", "给当前页补充一个生活化的案例", "检查整门课有几页，先不要修改"];
+const modeConfig: Record<AgentMode, {
+  label: string;
+  badge: string;
+  placeholder: string;
+  emptyTitle: string;
+  emptyHint: string;
+  suggestions: string[];
+}> = {
+  tutor: {
+    label: "答疑讲解",
+    badge: "答疑",
+    placeholder: "围绕当前页提问，例如看不懂的概念、公式或材料细节…",
+    emptyTitle: "随时围绕课程提问",
+    emptyHint: "当前为答疑讲解模式（只读），不会修改课件内容",
+    suggestions: [
+      "用更通俗的话讲讲当前页的核心概念",
+      "结合当前页内容，给我举一个实际例子",
+      "这一页和前后页面的知识点有什么关联？",
+    ],
+  },
+  revise: {
+    label: "课程修订",
+    badge: "修订",
+    placeholder: "描述要修改的页面内容、讲稿或页序调整…",
+    emptyTitle: "通过对话精准修订课程",
+    emptyHint: "支持局部改写、增删元素、调整页序与整页重生成",
+    suggestions: [
+      "把当前页讲解精简一点，突出核心结论",
+      "给当前页补充一个贴近实际的案例",
+      "检查整门课有几页，先不要修改",
+    ],
+  },
+};
 
 const sessionStatus = {
   idle: "可继续",
@@ -60,7 +95,16 @@ function formatSessionTime(value: number) {
 }
 
 function MarkdownAnswer({ text }: { text: string }) {
-  return <div className="agent-answer"><ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown></div>;
+  return (
+    <div className="agent-answer">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm, remarkMath]}
+        rehypePlugins={[[rehypeKatex, { strict: false, throwOnError: false }]]}
+      >
+        {normalizeMathMarkdown(text)}
+      </ReactMarkdown>
+    </div>
+  );
 }
 
 function confirmationCopy(block: AgentToolBlock) {
@@ -158,6 +202,7 @@ function AssistantBlocks({ blocks, onConfirm, clockMs, thinkingStarts }: { block
 }
 
 export function CourseAgentDrawer(props: Props) {
+  const [mode, setMode] = useState<AgentMode>("tutor");
   const [session, setSession] = useState<AgentSession | null>(null);
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [messages, setMessages] = useState<AgentMessage[]>([]);
@@ -190,6 +235,8 @@ export function CourseAgentDrawer(props: Props) {
   const drawerOpen = props.open;
   const closeDrawer = props.onClose;
   const sessionLocked = running || session?.status === "running" || session?.status === "waiting_confirmation";
+  const currentMode = modeConfig[mode];
+  const currentScene = props.scenes.find((item) => item.id === props.currentSceneId);
 
   /** 宽屏拖动侧栏左边缘时同步调整课堂留白，并限制在可读的工作区范围内。 */
   function beginDrawerResize(event: ReactPointerEvent<HTMLDivElement>) {
@@ -253,6 +300,7 @@ export function CourseAgentDrawer(props: Props) {
   // 切换课程时清掉旧会话，避免不同课程的消息短暂混入当前侧栏。
   useEffect(() => {
     const reset = window.setTimeout(() => {
+      setMode("tutor");
       setSession(null);
       setSessions([]);
       setMessages([]);
@@ -531,9 +579,9 @@ export function CourseAgentDrawer(props: Props) {
     setRunning(true);
     setSession((item) => item ? { ...item, status: "running", updatedAt: Date.now() } : item);
     setLiveBlocks([]);
-    setMessages((items) => [...items, { id: `local-${Date.now()}`, sessionId: session.id, sequence: items.length + 1, role: "user", content: { text, currentSceneId: props.currentSceneId, courseRevision: props.courseRevision }, createdAt: Date.now() }]);
+    setMessages((items) => [...items, { id: `local-${Date.now()}`, sessionId: session.id, sequence: items.length + 1, role: "user", content: { text, currentSceneId: props.currentSceneId, courseRevision: props.courseRevision, mode }, createdAt: Date.now() }]);
     try {
-      const response = await fetch(`/api/courses/${props.courseId}/agent/sessions/${session.id}/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, currentSceneId: props.currentSceneId, courseRevision: props.courseRevision }), signal: controller.signal });
+      const response = await fetch(`/api/courses/${props.courseId}/agent/sessions/${session.id}/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, currentSceneId: props.currentSceneId, courseRevision: props.courseRevision, mode }), signal: controller.signal });
       if (!response.ok || !response.body) {
         const payload = await response.json() as { error?: { message?: string } };
         throw new Error(payload.error?.message ?? "消息发送失败");
@@ -615,8 +663,8 @@ export function CourseAgentDrawer(props: Props) {
   if (!props.open) return null;
   return (
     <div className="agent-drawer-layer">
-      <button className="agent-drawer-scrim" type="button" aria-label="关闭课程对话" onClick={props.onClose} />
-      <aside className="agent-drawer" aria-label="课程修订对话">
+      <button className="agent-drawer-scrim" type="button" aria-label="关闭智能对话" onClick={props.onClose} />
+      <aside className="agent-drawer" aria-label="智能对话">
         <div
           className="agent-drawer-resize"
           title="拖动调整侧栏宽度，双击恢复默认宽度"
@@ -628,7 +676,7 @@ export function CourseAgentDrawer(props: Props) {
         />
         <header className="agent-drawer__head">
           <div className="agent-drawer__head-content">
-            <div className="agent-drawer__title"><span className="agent-drawer__avatar" aria-hidden="true"><Bot /></span><div><h2>对话式修订</h2><small>AI 课程助手</small></div></div>
+            <div className="agent-drawer__title"><span className="agent-drawer__avatar" aria-hidden="true"><Bot /></span><div><h2>智能对话</h2><small>答疑讲解 · 课程修订</small></div></div>
             <div className="agent-session-area">
               <div className="agent-session-controls">
                 <button ref={sessionPickerRef} type="button" className="agent-session-picker" disabled={!session || sessionActionPending} onClick={() => { setSessionMenuOpen((open) => !open); setSessionActionsId(null); setSessionDeleteTarget(null); }}>
@@ -684,17 +732,22 @@ export function CourseAgentDrawer(props: Props) {
           {!loading && latestRun?.status === "interrupted" ? <p className="agent-session-notice" role="status">上一轮请求已中断，历史消息仍保留；可以从当前课程状态继续讨论。</p> : null}
           {!loading && contextInfo && contextInfo.omittedMessageCount > 0 ? <p className="agent-context-notice" role="status">较早的 {contextInfo.omittedMessageCount} 轮对话本次未发送给模型，数据库历史仍保留。</p> : null}
           {!loading && latestRun && runSummary(latestRun) ? <p className="agent-run-summary">最近运行 · {runSummary(latestRun)} · {latestRun.metrics?.totalDurationMs ? `${(latestRun.metrics.totalDurationMs / 1000).toFixed(1)}s` : "耗时未知"}</p> : null}
-          {!loading && messages.length === 0 && liveBlocks.length === 0 ? <div className="agent-empty"><span className="agent-empty__icon" aria-hidden="true"><MessagesSquare /></span><strong>从课程本身开始讨论</strong><p>询问课程内容或修订课程页面</p><div className="agent-suggestions">{agentSuggestions.map((item) => <button type="button" key={item} disabled={!session || session.status !== "idle"} onClick={() => props.onDraftChange(item)}>{item}</button>)}</div></div> : null}
+          {!loading && messages.length === 0 && liveBlocks.length === 0 ? <div className="agent-empty"><span className="agent-empty__icon" aria-hidden="true"><MessagesSquare /></span><strong>{currentMode.emptyTitle}</strong><p>{currentMode.emptyHint}</p><div className="agent-suggestions">{currentMode.suggestions.map((item) => <button type="button" key={item} disabled={!session || session.status !== "idle"} onClick={() => props.onDraftChange(item)}>{item}</button>)}</div></div> : null}
           {messages.map((message) => {
             if (message.role === "user" && "text" in message.content) {
               const userContent = message.content as Extract<AgentMessage["content"], { text: string }>;
               const anchor = userContent.currentSceneId ? props.scenes.find((item) => item.id === userContent.currentSceneId) : undefined;
               return (
                 <div className="agent-user" key={message.id}>
-                  {userContent.currentSceneId ? (
-                    <button type="button" className="agent-user__scene" disabled={!anchor} onClick={() => anchor && props.onSceneSelect(anchor.id)}>
-                      <MapPin aria-hidden="true" />{anchor ? `第 ${anchor.order} 页 · ${anchor.title}` : "原场景已删除"}
-                    </button>
+                  {userContent.currentSceneId || userContent.mode ? (
+                    <div className="agent-user__meta">
+                      {userContent.mode ? <span className={`agent-user__mode agent-user__mode--${userContent.mode}`}>{modeConfig[userContent.mode].badge}</span> : null}
+                      {userContent.currentSceneId ? (
+                        <button type="button" className="agent-user__scene" disabled={!anchor} onClick={() => anchor && props.onSceneSelect(anchor.id)}>
+                          <MapPin aria-hidden="true" />{anchor ? `第 ${anchor.order} 页 · ${anchor.title}` : "原场景已删除"}
+                        </button>
+                      ) : null}
+                    </div>
                   ) : null}
                   <div>{userContent.text}</div>
                 </div>
@@ -707,8 +760,15 @@ export function CourseAgentDrawer(props: Props) {
           {error ? <p className="agent-error" role="alert">{error}</p> : null}
         </div>
         <form className="agent-composer" onSubmit={send}>
-          <textarea value={draft} maxLength={4000} disabled={running || !session || session.status !== "idle"} onChange={(event) => props.onDraftChange(event.target.value)} placeholder={session?.status === "running" ? "上一轮请求仍在服务端执行…" : session?.status === "waiting_confirmation" ? "请先处理上方确认…" : "继续讨论，或描述要修改的页面内容…"} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} />
-          <div><small>REV.{props.courseRevision} · Enter 发送，Shift+Enter 换行</small>{running ? <button className="agent-composer__stop" type="button" onClick={() => { stoppedByUser.current = true; request.current?.abort(); }}><Square aria-hidden="true" />停止</button> : <button type="submit" disabled={!session || session.status !== "idle" || !draft.trim()}><SendHorizontal aria-hidden="true" />发送</button>}</div>
+          <div className="agent-composer__bar">
+            <div className="agent-mode-switch" role="radiogroup" aria-label="对话模式">
+              <button type="button" role="radio" aria-checked={mode === "tutor"} className={mode === "tutor" ? "is-active" : undefined} disabled={sessionLocked} onClick={() => setMode("tutor")}><BookOpen aria-hidden="true" />答疑讲解</button>
+              <button type="button" role="radio" aria-checked={mode === "revise"} className={mode === "revise" ? "is-active" : undefined} disabled={sessionLocked} onClick={() => setMode("revise")}><PencilLine aria-hidden="true" />课程修订</button>
+            </div>
+            {currentScene ? <span className="agent-composer__scene" title={`当前查看：第 ${currentScene.order} 页 · ${currentScene.title}`}>当前页：{String(currentScene.order).padStart(2, "0")} · {currentScene.title}</span> : null}
+          </div>
+          <textarea value={draft} maxLength={4000} disabled={running || !session || session.status !== "idle"} onChange={(event) => props.onDraftChange(event.target.value)} placeholder={session?.status === "running" ? "上一轮请求仍在服务端执行…" : session?.status === "waiting_confirmation" ? "请先处理上方确认…" : currentMode.placeholder} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} />
+          <div className="agent-composer__foot"><small>REV.{props.courseRevision} · Enter 发送，Shift+Enter 换行</small>{running ? <button className="agent-composer__stop" type="button" onClick={() => { stoppedByUser.current = true; request.current?.abort(); }}><Square aria-hidden="true" />停止</button> : <button className="agent-composer__send" type="submit" disabled={!session || session.status !== "idle" || !draft.trim()}><SendHorizontal aria-hidden="true" />发送</button>}</div>
         </form>
       </aside>
     </div>

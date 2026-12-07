@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { AgentApplicationError, type AgentCourseUpdate, type AgentToolDefinition } from "./contracts";
+import { AgentApplicationError, type AgentCourseUpdate, type AgentMode, type AgentToolDefinition } from "./contracts";
 import { CourseAgentQueryService } from "@/lib/application/course-agent-query-service";
 import { CourseDeckService, EditDeckInputSchema, type PreparedDeckDelete } from "@/lib/application/course-deck-service";
 import { CoursePatchService, PatchStageInputSchema, type PreparedCoursePatch } from "@/lib/application/course-patch-service";
@@ -14,16 +14,20 @@ const ReadStageInput = z.object({
   path: z.string().optional(),
   detail: z.enum(["tree", "text", "source"]).optional(),
   offset: z.number().int().nonnegative().optional(),
-  schemaFor: z.enum(["text", "chart", "table", "actions"]).optional(),
+  schemaFor: z.enum(["text", "chart", "table", "code", "shape", "line", "actions"]).optional(),
 }).strict();
 const GrepStageInput = z.object({ query: z.string().trim().min(1).max(200) }).strict();
+const ReadMaterialsInput = z.object({
+  sceneId: z.string().min(1).optional(),
+  query: z.string().trim().min(1).max(200).optional(),
+}).strict();
 const AddSceneOutlineInput = SceneOutlineSchema.omit({ id: true, order: true });
 const GenerateSceneInputSchema = z.discriminatedUnion("mode", [
   z.object({ mode: z.literal("regenerate"), sceneId: z.string().min(1), expectedRevision: z.number().int().nonnegative(), instruction: z.string().trim().min(1).max(500) }).strict(),
   z.object({ mode: z.literal("add"), expectedRevision: z.number().int().nonnegative(), position: z.number().int().positive(), outline: AddSceneOutlineInput, instruction: z.string().trim().min(1).max(500) }).strict(),
 ]);
 
-export type ToolExecutionContext = { signal: AbortSignal; runId: string; deadlineAt: number };
+export type ToolExecutionContext = { signal: AbortSignal; runId: string; deadlineAt: number; mode: AgentMode; hasMaterials?: boolean };
 export type PreparedQuizRegeneration = {
   kind: "regenerate_quiz";
   courseId: string;
@@ -44,6 +48,8 @@ export type ToolOutcome =
 
 type RegisteredTool = {
   label: string;
+  access: "read" | "write";
+  requiresMaterials?: boolean;
   definition: AgentToolDefinition;
   execute(courseId: string, raw: unknown, context: ToolExecutionContext): Promise<ToolOutcome>;
 };
@@ -65,26 +71,40 @@ export class CourseAgentToolRegistry {
     this.tools = new Map([
       ["list_scenes", {
         label: "检查当前课堂",
+        access: "read",
         definition: { type: "function", function: { name: "list_scenes", description: "列出当前课程页面、稳定 sceneId、顺序、标题和类型；不判断内容质量。", parameters: objectSchema({}) } },
         execute: async (courseId) => ({ kind: "completed", result: await query.listScenes(courseId) }),
       }],
       ["read_stage", {
         label: "读取课堂",
+        access: "read",
         definition: { type: "function", function: { name: "read_stage", description: "读取课程、目录或单页。修改前用 source，普通问答可用 text，结构浏览用 tree。", parameters: objectSchema({
           path: { type: "string", description: "空字符串、/outline、/scenes/{sceneId} 或 /scenes/{sceneId}/actions" },
           detail: { type: "string", enum: ["tree", "text", "source"] },
           offset: { type: "integer", minimum: 0 },
-          schemaFor: { type: "string", enum: ["text", "chart", "table", "actions"] },
+          schemaFor: { type: "string", enum: ["text", "chart", "table", "code", "shape", "line", "actions"] },
         }) } },
         execute: async (courseId, raw) => ({ kind: "completed", result: await query.readStage(courseId, ReadStageInput.parse(raw)) }),
       }],
       ["grep_stage", {
         label: "搜索课堂",
+        access: "read",
         definition: { type: "function", function: { name: "grep_stage", description: "在所有页面的用户可见文本中搜索字面量关键词。", parameters: objectSchema({ query: { type: "string", minLength: 1, maxLength: 200 } }, ["query"]) } },
         execute: async (courseId, raw) => ({ kind: "completed", result: await query.grepStage(courseId, GrepStageInput.parse(raw).query) }),
       }],
+      ["read_materials", {
+        label: "查阅参考材料",
+        access: "read",
+        requiresMaterials: true,
+        definition: { type: "function", function: { name: "read_materials", description: "读取当前课程已上传的教学参考材料原文。传 sceneId 查看该页关联片段，传 query 在整课材料中按关键词检索，不传参数返回材料概览。", parameters: objectSchema({
+          sceneId: { type: "string", description: "可选，稳定 sceneId，用于读取该页关联的参考原文片段" },
+          query: { type: "string", minLength: 1, maxLength: 200, description: "可选，按字面量关键词在材料中检索" },
+        }) } },
+        execute: async (courseId, raw) => ({ kind: "completed", result: await query.readMaterials(courseId, ReadMaterialsInput.parse(raw)) }),
+      }],
       ["patch_stage", {
         label: "编辑课堂",
+        access: "write",
         definition: { type: "function", function: { name: "patch_stage", description: "原子修改一个已读取页面的 content/actions。quiz 题目变化会等待用户确认。", parameters: objectSchema({
           sceneId: { type: "string" },
           expectedRevision: { type: "integer", minimum: 0 },
@@ -110,6 +130,7 @@ export class CourseAgentToolRegistry {
     ]);
     this.tools.set("edit_deck", {
       label: "调整页序",
+      access: "write",
       definition: { type: "function", function: { name: "edit_deck", description: "调整课程目录标题或页面位置。先用 list_scenes 确认稳定 sceneId；delete 会等待一次确认。", parameters: objectSchema({
         operation: { type: "string", enum: ["rename", "move", "delete"] },
         sceneId: { type: "string" },
@@ -138,6 +159,7 @@ export class CourseAgentToolRegistry {
   private createGenerationTool(repository: CourseRepository): RegisteredTool {
     return {
       label: "生成页面",
+      access: "write",
       definition: { type: "function", function: { name: "generate_scene", description: "整页重生成已有页面，或按给定大纲新增页面。局部修改优先使用 patch_stage；quiz 重生成会等待确认。", parameters: objectSchema({
         mode: { type: "string", enum: ["regenerate", "add"] },
         sceneId: { type: "string", description: "regenerate 使用的稳定 sceneId" },
@@ -187,11 +209,24 @@ export class CourseAgentToolRegistry {
     };
   }
 
-  definitions() { return [...this.tools.values()].map((tool) => tool.definition); }
+  /** 按当前对话模式与材料存在性裁剪暴露给模型的工具列表，答疑模式下物理屏蔽写工具。 */
+  definitions(options: { mode: AgentMode; hasMaterials?: boolean } = { mode: "revise", hasMaterials: false }) {
+    return [...this.tools.values()]
+      .filter((tool) => (options.mode === "revise" || tool.access === "read") && (!tool.requiresMaterials || options.hasMaterials))
+      .map((tool) => tool.definition);
+  }
+
   label(name: string) { return this.tools.get(name)?.label ?? name; }
+
   async execute(name: string, courseId: string, input: unknown, context: ToolExecutionContext) {
     const tool = this.tools.get(name);
     if (!tool) throw new AgentApplicationError("INVALID_ARGUMENT", `当前阶段没有注册工具 ${name}`);
+    if (context.mode === "tutor" && tool.access === "write") {
+      throw new AgentApplicationError("INVALID_ARGUMENT", "当前为答疑讲解模式，不能修改课程内容；如需修改请切换到课程修订模式", 400);
+    }
+    if (tool.requiresMaterials && context.hasMaterials === false) {
+      throw new AgentApplicationError("INVALID_ARGUMENT", "当前课程没有上传参考材料", 400);
+    }
     if (name === "list_scenes") ListScenesInput.parse(input);
     return tool.execute(courseId, input, context);
   }

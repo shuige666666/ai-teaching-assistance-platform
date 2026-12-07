@@ -1,6 +1,6 @@
 # 12. M12 对话式课程修订 Agent 开发方案
 
-> 文档版本：0.15（2026-09-10，补充侧栏宽度调整与 Markdown 回答渲染）
+> 文档版本：0.16（2026-12-07，升级为「智能对话」双模式：答疑讲解 / 课程修订，新增教材原文查阅与 KaTeX 公式渲染）
 > 状态：M12.0～M12.4 工程主链已实现；核心单元、MySQL 集成、类型检查、生产构建和桌面浏览器回归已通过，教学内容与互动质量仍需人工判断
 > 上游依赖：M10 单场景修订（已完成）、M11 资源包导出（已完成，非技术前置）
 > 参考实现：OpenMAIC `lib/server/agent-runtime/*` 与 `components/chat/*`，仅裁剪其课程编辑主链，不复制平台级运行设施
@@ -39,6 +39,14 @@ M12.2 已注册 `edit_deck`、`generate_scene`：目录改名/调序立即保存
 
 同日完成一次针对真实故障边界的轻量加固：后续 Agent/生成请求会释放已经过期的 `activeOperation.purpose=insert`，只恢复原 ready 课程，不创建并不存在的占位页；每个工具完成后立即把同一条 assistant 工具轨迹写入检查点，而不是等待整轮结束；确认记录增加 `pending → executing → 终态` 的原子领取，重复点击只有一个请求可以执行写入，旧 run/确认收尾根据数据库中的真实未完成记录推导 Session 状态；历史 `not_executed` 工具保存的原始 JSON 参数不会再次字符串化。以上只补恢复、一致性和审计语义，没有新增工具、内容质量评分或额外模型门禁。
 
+2026-12-07 统一课堂侧边对话定位为 **「智能对话」**，在同一侧栏和同一套会话历史中承接 **「答疑讲解」**（默认、只读）与 **「课程修订」** 两种模式，零数据库迁移：
+
+- **双模式防误改**：`POST /messages` 新增 `mode: "tutor" | "revise"`（默认 `"tutor"`）。`tutor` 模式在服务端物理屏蔽所有写工具（仅暴露 `list_scenes` / `read_stage` / `grep_stage`，课程存在上传材料时动态追加 `read_materials`），即使模型尝试调用写工具也会在 `execute()` 被直接拒绝；`revise` 模式开放全量读写工具，沿用既有 revision、串行写和确认机制。
+- **当前页轻量上下文与多轮页锚**：每轮将 `CourseBrief`、紧凑页面目录和当前查看页的精简正文/讲稿快照注入 System Prompt，答疑模式下针对当前页的提问无需先空转一次 `read_stage`；历史用户消息在组装模型上下文时按 `currentSceneId` 附加当时页面标注，避免多轮切页指代混淆。
+- **教材原文查阅（`read_materials`）**：支持按 `sceneId` 读取本页 `sourceBlockIds` 对应的 `course_materials` 原文片段、按 `query` 检索整课材料或查看材料概览；纯主题无材料课程动态不注册该工具。
+- **数学公式渲染（KaTeX）**：正文 `MarkdownAnswer` 接入 `remark-math` + `rehype-katex`（不开放 `rehype-raw`），并在预处理阶段把正文中的 `\[...\]`、`\(...\)` 以及独立单行 `$$...$$` 规范化为 `remark-math` 稳定识别的块级/行内语法（严格跳过围栏代码块与行内代码，流式未闭合保持原样），窄侧栏下块级公式独立横向滚动。
+- **基础缺陷修复与工具补齐**：修复中文输入法合成期回车误发送；修复 OpenAI 兼容流式接口末帧 `choices: []` 时 `usage` 被静默丢弃的问题；`visibleSceneText` 去 HTML 标签使 `grep_stage` 可跨富文本标签命中；按模式区分温度（答疑 `0.4` / 修订 `0.2`）；补齐 `read_stage(schemaFor)` 的 `code / shape / line` 示例；清理 M10 遗留无入口触发的旧「修订本场」弹窗死代码。
+
 ## 2. 当前实现与目标差距
 
 ### 2.1 M12 开发前的 M10 基线（历史对比）
@@ -70,11 +78,11 @@ M12 开发前，课堂页 `components/course/classroom-runtime.tsx` 的“修订
 
 ### 3.1 入口与布局
 
-课堂右侧现有“课堂调度台”保留，但不再单独放置“修订本场”。页头只保留一个“智能修订”滑块式开关，用于打开或关闭同一 Agent 工作区；侧栏从右侧覆盖或挤压主课堂区域，桌面端建议宽度 400～480px，可拖动不是首批要求。侧栏关闭后对话和未发送草稿仍在，重新打开恢复本课程最近会话。
+课堂右侧现有“课堂调度台”（讲解台）保留，不再单独放置“修订本场”。页头只保留一个 **“智能对话”** 滑块式开关，用于打开或关闭同一 Agent 工作区；侧栏从右侧覆盖或挤压主课堂区域，桌面端支持拖动调整宽度（默认 470px，360～680px）。侧栏关闭后对话和未发送草稿仍在，重新打开恢复本课程最近会话。
 
-侧栏由上到下分为：课程与当前页标题、会话消息区、工具执行卡片、确认卡片、输入框。用户在对话期间切换页面时，只更新“当前查看页”提示，不偷偷改写已发送消息的目标；每次发送都冻结当时的 `sceneId` 与 `courseRevision`。
+侧栏由上到下分为：课程对话头部与会话切换、会话消息区（含思考/工具/确认卡片）、模式切换与当前页提示、输入框。输入区上方提供 **「答疑讲解」**（默认、只读）与 **「课程修订」** 两种模式切换，共用同一会话历史；用户在对话期间切换页面时，更新当前页提示，不偷偷改写已发送消息的目标，每次发送都冻结当时的 `sceneId`、`courseRevision` 与 `mode`。
 
-“智能修订”是讨论、查询和修改课程的统一入口。打开时不自动发送请求，也不预填强制性的“请修改当前页”模板；下一条消息自然携带当前 sceneId，用户仍可明确说“不是当前页，修改第 4 页”。最终以工具参数中的稳定 `sceneId` 为准，不以易变的数组下标作为写入主键。开关的开启状态只表示 Agent 工作区可见，不表示模型正在运行或课程已经被修改。
+“智能对话”是课堂答疑讲解、查询和修订课程的统一入口。打开时不自动发送请求，也不预填强制性的“请修改当前页”模板；下一条消息自然携带当前 `sceneId` 及当前页精简上下文，在修订模式下仍可明确说“不是当前页，修改第 4 页”。最终以工具参数中的稳定 `sceneId` 为准，不以易变的数组下标作为写入主键。开关的开启状态只表示 Agent 工作区可见，不表示模型正在运行或课程已经被修改。
 
 ### 3.2 消息与工具过程
 
@@ -128,14 +136,15 @@ Agent：已完成第 2 页的最小修改。结构校验和保存已通过；建
 
 工具名沿用 OpenMAIC，界面名称使用中文。参数全部包含服务端绑定的 `courseId`，模型不可改写课程归属；写工具还必须携带工具开始前读取到的 `expectedRevision`。
 
-| 界面名称 | 内部工具 | 第一版职责 | 实现落点 |
-| --- | --- | --- | --- |
-| 检查当前课堂 | `list_scenes` | 返回 revision，以及页面的稳定 id、order、title、type、状态 | `CourseAgentQueryService.listScenes()` |
-| 读取课堂 | `read_stage` | 读取课程摘要、大纲、指定场景的 tree/text/source 投影 | `CourseAgentQueryService.readStage()` |
-| 搜索课堂 | `grep_stage` | 在可见文本中做大小写不敏感的字面量搜索，返回命中页和短片段 | `CourseAgentQueryService.grepStage()` |
-| 编辑课堂 | `patch_stage` | 对一个场景执行原子化有限补丁，整场复验后保存 | `CoursePatchService.patchScene()` |
-| 调整页序 | `edit_deck` | 修改标题、删除、移动页面；同步大纲和页序，新增页交给 generate_scene | `CourseDeckService` |
-| 生成页面 | `generate_scene` | 新增或重新生成一页，复用现有 `generateScene()` 链 | `SceneGenerationService.insert()` / `revise()` |
+| 界面名称 | 内部工具 | 开放模式 | 职责 | 实现落点 |
+| --- | --- | --- | --- | --- |
+| 检查当前课堂 | `list_scenes` | 答疑 / 修订 | 返回 revision，以及页面的稳定 id、order、title、type、来源块数量 | `CourseAgentQueryService.listScenes()` |
+| 读取课堂 | `read_stage` | 答疑 / 修订 | 读取课程摘要、大纲、指定场景的 tree/text/source 投影，以及 `text/chart/table/code/shape/line/actions` 元素示例 | `CourseAgentQueryService.readStage()` |
+| 搜索课堂 | `grep_stage` | 答疑 / 修订 | 在去标签后的可见文本中做大小写不敏感的字面量搜索，返回命中页和短片段 | `CourseAgentQueryService.grepStage()` |
+| 查阅参考材料 | `read_materials` | 答疑 / 修订（仅课程有上传材料时注册） | 按 `sceneId` 读取本页关联原文片段，或按 `query` 检索整课已上传教学材料 | `CourseAgentQueryService.readMaterials()` |
+| 编辑课堂 | `patch_stage` | 仅修订 | 对一个场景执行原子化有限补丁，整场复验后保存 | `CoursePatchService.prepareScenePatch()` / `commitPrepared()` |
+| 调整页序 | `edit_deck` | 仅修订 | 修改标题、删除、移动页面；同步大纲和页序，新增页交给 generate_scene | `CourseDeckService` |
+| 生成页面 | `generate_scene` | 仅修订 | 新增或重新生成一页，复用现有 `generateScene()` 链 | `SceneGenerationService.insert()` / `revise()` |
 
 第一版暂不实现 `duplicate_scene`，因为它可在 `edit_deck` 的插入能力稳定后小成本补充；也不实现 `generate_actions`、`generate_tts`、`set_roster`，因为当前项目的 Action 由场景装配生成，尚无 TTS 资产和角色聚合，照搬名称会制造没有真实后端能力的空工具。
 

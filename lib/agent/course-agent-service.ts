@@ -3,12 +3,13 @@ import { z } from "zod";
 import type { CourseRepository } from "@/lib/repository/course-repository";
 import { CourseConflictError } from "@/lib/repository/course-repository";
 import type { AgentSessionRepository } from "@/lib/repository/agent-session-repository";
-import type { AgentAdapter, AgentContentBlock, AgentRun, AgentRunMetrics, AgentSseEvent, AgentToolBlock } from "./contracts";
+import type { AgentAdapter, AgentContentBlock, AgentMode, AgentRun, AgentRunMetrics, AgentSseEvent, AgentToolBlock } from "./contracts";
 import { AgentApplicationError } from "./contracts";
 import { buildAgentModelContext } from "./context-builder";
 import { firstUserMessageText, isDefaultAgentSessionTitle, summarizeAgentSessionTitle } from "./session-title";
 import { buildCourseAgentSystemPrompt } from "./system-prompt";
 import { CourseAgentToolRegistry, type AgentConfirmationPayload, type PreparedQuizRegeneration } from "./tool-registry";
+import { buildCurrentSceneSnapshot } from "@/lib/application/course-agent-query-service";
 import { CourseDeckService } from "@/lib/application/course-deck-service";
 import { CoursePatchService } from "@/lib/application/course-patch-service";
 import { recoverExpiredInsertOperation, SceneGenerationService } from "@/lib/application/scene-generation-service";
@@ -47,12 +48,14 @@ export class CourseAgentService {
   }
 
   /** 执行一轮有界模型/工具循环，并把可恢复的内容块同时写入会话。 */
-  async run(courseId: string, sessionId: string, input: { text: string; currentSceneId?: string; courseRevision: number }, requestSignal: AbortSignal, emit: Emit) {
+  async run(courseId: string, sessionId: string, input: { text: string; currentSceneId?: string; courseRevision: number; mode?: AgentMode }, requestSignal: AbortSignal, emit: Emit) {
+    const mode: AgentMode = input.mode ?? "tutor";
     const session = await this.sessions.getSession(courseId, sessionId);
     if (!session) throw new AgentApplicationError("NOT_FOUND", "对话会话不存在或不属于当前课程", 404);
     let course = await this.courses.get(courseId);
     if (!course) throw new AgentApplicationError("NOT_FOUND", "课程不存在", 404);
     course = await recoverExpiredInsertOperation(this.courses, course, this.now());
+    const hasMaterials = (await this.courses.listMaterials(courseId)).length > 0;
     const startedAt = this.now();
     const deadlineAt = startedAt + this.timeoutMs;
     const run = await this.sessions.startRun(sessionId, course.revision, deadlineAt);
@@ -60,7 +63,7 @@ export class CourseAgentService {
     const finishWithMetrics = (status: Parameters<AgentSessionRepository["finishRun"]>[1], finalRevision?: number, error?: string) => this.sessions.finishRun(run.id, status, finalRevision, error, { ...metrics, totalDurationMs: Math.max(0, this.now() - startedAt) });
     emit({ type: "run_started", runId: run.id, sessionId });
     const previousMessages = await this.sessions.listMessages(sessionId);
-    await this.sessions.appendMessage(sessionId, { sessionId, runId: run.id, role: "user", content: input });
+    await this.sessions.appendMessage(sessionId, { sessionId, runId: run.id, role: "user", content: { ...input, mode } });
     // 首条消息到达后自动生成短标题；已有手动标题和后续消息不再被覆盖。
     if (!firstUserMessageText(previousMessages) && isDefaultAgentSessionTitle(session.title, course.title)) {
       try {
@@ -69,7 +72,8 @@ export class CourseAgentService {
         // 标题只是会话导航信息，命名失败不能影响本轮课程修订。
       }
     }
-    const history = buildAgentModelContext(await this.sessions.listMessages(sessionId)).messages;
+    const sceneLabels = new Map(course.scenes.map((scene) => [scene.id, `第 ${scene.order} 页《${scene.title}》`]));
+    const history = buildAgentModelContext(await this.sessions.listMessages(sessionId), { sceneLabels }).messages;
     const blocks: AgentContentBlock[] = [];
     let persistedCallId: string | undefined;
     // 工具完成后立即保存同一条 assistant 轨迹；后续模型调用和进程中断都能恢复已完成事实。
@@ -88,6 +92,7 @@ export class CourseAgentService {
     requestSignal.addEventListener("abort", cancel, { once: true });
     const timer = setTimeout(() => controller.abort(new Error("Agent run timeout")), this.timeoutMs);
     let currentRevision = course.revision;
+    let latestCourse = course;
     try {
       for (let modelTurn = 0, toolCount = 0; modelTurn < 20; modelTurn += 1) {
         metrics.modelCalls += 1;
@@ -98,9 +103,19 @@ export class CourseAgentService {
         let thinkingId: string | undefined, textId: string | undefined, thinkingStartedAt = 0;
         for await (const event of this.adapter.streamTurn({
           requestId: run.id,
-          systemPrompt: buildCourseAgentSystemPrompt({ courseTitle: course.title, courseRevision: currentRevision, currentSceneId: input.currentSceneId }),
+          systemPrompt: buildCourseAgentSystemPrompt({
+            mode,
+            courseTitle: latestCourse.title,
+            courseRevision: currentRevision,
+            currentSceneId: input.currentSceneId,
+            brief: latestCourse.brief,
+            sceneDirectory: latestCourse.scenes.map(({ id, order, title, type }) => ({ id, order, title, type })),
+            currentScene: buildCurrentSceneSnapshot(latestCourse, input.currentSceneId),
+            hasMaterials,
+          }),
           messages: history,
-          tools: this.tools.definitions(),
+          tools: this.tools.definitions({ mode, hasMaterials }),
+          temperature: mode === "tutor" ? 0.4 : 0.2,
           signal: controller.signal,
         })) {
           if (event.type === "reasoning_delta") {
@@ -153,7 +168,7 @@ export class CourseAgentService {
           try {
             if (!call.name) throw new AgentApplicationError("INVALID_ARGUMENT", "模型返回了不完整的工具调用");
             if (typeof args === "object" && args !== null && "invalidJson" in args) throw new AgentApplicationError("INVALID_ARGUMENT", "工具参数不是合法 JSON");
-            const outcome = await this.tools.execute(call.name, courseId, args, { signal: controller.signal, runId: run.id, deadlineAt });
+            const outcome = await this.tools.execute(call.name, courseId, args, { signal: controller.signal, runId: run.id, deadlineAt, mode, hasMaterials });
             if (outcome.kind === "confirmation") {
               const confirmation = await this.sessions.createConfirmation({ sessionId, runId: run.id, callId: block.callId, toolName: call.name, baseRevision: outcome.payload.baseRevision, payload: outcome.payload, summary: outcome.summary, expiresAt: this.now() + 30 * 60_000 });
               Object.assign(block, { status: "waiting_confirmation", confirmationId: confirmation.id, confirmationKind: outcome.confirmationKind, result: { status: "waiting_confirmation", confirmationId: confirmation.id, summary: outcome.summary, kind: outcome.confirmationKind }, durationMs: this.now() - started });
@@ -172,7 +187,12 @@ export class CourseAgentService {
             Object.assign(block, { status: "completed", result: outcome.result, durationMs: this.now() - started });
             metrics.toolCompleted += 1;
             emit({ type: "tool_finished", block: structuredClone(block) });
-            if (outcome.courseUpdate) { currentRevision = outcome.courseUpdate.revision; emit({ type: "course_updated", ...outcome.courseUpdate }); }
+            if (outcome.courseUpdate) {
+              currentRevision = outcome.courseUpdate.revision;
+              const refreshed = await this.courses.get(courseId);
+              if (refreshed) latestCourse = refreshed;
+              emit({ type: "course_updated", ...outcome.courseUpdate });
+            }
           } catch (error) {
             const detail = safeError(error);
             // 生成租约失败清理也可能推进 revision；把实际版本回传给下一轮模型。

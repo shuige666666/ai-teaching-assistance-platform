@@ -25,7 +25,7 @@ describe("M12.2 Agent tools", () => {
       { text: "已调整页序。" },
     ]);
     const events: AgentSseEvent[] = [];
-    await new CourseAgentService(courses, sessions, adapter, 300_000, Date.now, new MockAIAdapter(), 10_000).run(course.id, session.id, { text: "把第 1 页移动到第 4 页", currentSceneId: target.id, courseRevision: course.revision }, new AbortController().signal, (event) => events.push(event));
+    await new CourseAgentService(courses, sessions, adapter, 300_000, Date.now, new MockAIAdapter(), 10_000).run(course.id, session.id, { text: "把第 1 页移动到第 4 页", currentSceneId: target.id, courseRevision: course.revision, mode: "revise" }, new AbortController().signal, (event) => events.push(event));
     const saved = await courses.get(course.id);
     expect(saved?.outlines[3].id).toBe(target.outlineId);
     expect(events.some((event) => event.type === "course_updated" && event.contentChanged === false)).toBe(true);
@@ -37,7 +37,7 @@ describe("M12.2 Agent tools", () => {
     const adapter = new MockAgentAdapter([{ toolCalls: [{ name: "edit_deck", arguments: { operation: "delete", sceneId: target.id, expectedRevision: course.revision } }] }]);
     const events: AgentSseEvent[] = [];
     const service = new CourseAgentService(courses, sessions, adapter, 300_000, Date.now, new MockAIAdapter(), 10_000);
-    await service.run(course.id, session.id, { text: "删除第 1 页", currentSceneId: target.id, courseRevision: course.revision }, new AbortController().signal, (event) => events.push(event));
+    await service.run(course.id, session.id, { text: "删除第 1 页", currentSceneId: target.id, courseRevision: course.revision, mode: "revise" }, new AbortController().signal, (event) => events.push(event));
     const required = events.find((event) => event.type === "confirmation_required");
     expect(required?.type).toBe("confirmation_required");
     if (!required || required.type !== "confirmation_required" || !required.block.confirmationId) throw new Error("missing delete confirmation");
@@ -57,7 +57,7 @@ describe("M12.2 Agent tools", () => {
       { text: "新页面已生成。" },
     ]);
     const events: AgentSseEvent[] = [];
-    await new CourseAgentService(courses, sessions, adapter, 300_000, Date.now, new MockAIAdapter(), 10_000).run(course.id, session.id, { text: "新增一个实践页", currentSceneId: course.scenes[0].id, courseRevision: course.revision }, new AbortController().signal, (event) => events.push(event));
+    await new CourseAgentService(courses, sessions, adapter, 300_000, Date.now, new MockAIAdapter(), 10_000).run(course.id, session.id, { text: "新增一个实践页", currentSceneId: course.scenes[0].id, courseRevision: course.revision, mode: "revise" }, new AbortController().signal, (event) => events.push(event));
     const saved = await courses.get(course.id);
     expect(saved?.requestedSceneCount).toBe(5);
     expect(saved?.scenes).toHaveLength(5);
@@ -71,7 +71,7 @@ describe("M12.2 Agent tools", () => {
     const adapter = new MockAgentAdapter([{ toolCalls: [{ name: "generate_scene", arguments: { mode: "regenerate", sceneId: quiz.id, expectedRevision: course.revision, instruction: "重新组织题目" } }] }]);
     const service = new CourseAgentService(courses, sessions, adapter, 300_000, Date.now, new MockAIAdapter(), 10_000);
     const events: AgentSseEvent[] = [];
-    await service.run(course.id, session.id, { text: "重新生成当前测验", currentSceneId: quiz.id, courseRevision: course.revision }, new AbortController().signal, (event) => events.push(event));
+    await service.run(course.id, session.id, { text: "重新生成当前测验", currentSceneId: quiz.id, courseRevision: course.revision, mode: "revise" }, new AbortController().signal, (event) => events.push(event));
     const required = events.find((event) => event.type === "confirmation_required");
     if (!required || required.type !== "confirmation_required" || !required.block.confirmationId) throw new Error("missing quiz confirmation");
     const streamEvents: AgentSseEvent[] = [];

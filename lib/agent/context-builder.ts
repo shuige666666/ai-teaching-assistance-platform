@@ -50,10 +50,16 @@ function splitTurns(messages: AgentMessage[]) {
   return turns;
 }
 
-function modelMessagesForTurn(turn: AgentMessage[]): AgentModelMessage[] {
+function formatUserMessage(content: Extract<AgentMessage["content"], { text: string }>, sceneLabels?: ReadonlyMap<string, string>): string {
+  if (!content.currentSceneId || !sceneLabels) return content.text;
+  const label = sceneLabels.get(content.currentSceneId);
+  return label ? `[当时查看：${label}]\n${content.text}` : content.text;
+}
+
+function modelMessagesForTurn(turn: AgentMessage[], sceneLabels?: ReadonlyMap<string, string>): AgentModelMessage[] {
   const output: AgentModelMessage[] = [];
   for (const message of turn) {
-    if (message.role === "user" && "text" in message.content) output.push({ role: "user", content: message.content.text });
+    if (message.role === "user" && "text" in message.content) output.push({ role: "user", content: formatUserMessage(message.content, sceneLabels) });
     else if (message.role === "assistant" && "blocks" in message.content) {
       for (const group of assistantMessageGroups(message.content)) output.push(...group);
     }
@@ -69,14 +75,14 @@ function estimate(messages: AgentModelMessage[]) {
  * 在完整用户轮次边界上裁剪模型上下文，并返回可用于 UI 的裁剪信息。
  * 数据库历史不会被删除；这里仅决定本轮发送给 Provider 的窗口。
  */
-export function buildAgentModelContext(messages: AgentMessage[], options: { maxTurns?: number; maxCharacters?: number } = {}): { messages: AgentModelMessage[]; info: AgentContextInfo } {
+export function buildAgentModelContext(messages: AgentMessage[], options: { maxTurns?: number; maxCharacters?: number; sceneLabels?: ReadonlyMap<string, string> } = {}): { messages: AgentModelMessage[]; info: AgentContextInfo } {
   const maxTurns = options.maxTurns ?? DEFAULT_MAX_TURNS;
   const maxCharacters = options.maxCharacters ?? DEFAULT_MAX_CHARACTERS;
   const turns = splitTurns(messages);
   const selected: AgentModelMessage[][] = [];
   let usedCharacters = 0;
   for (let index = turns.length - 1; index >= 0 && selected.length < maxTurns; index -= 1) {
-    const candidate = modelMessagesForTurn(turns[index]);
+    const candidate = modelMessagesForTurn(turns[index], options.sceneLabels);
     if (candidate.length === 0) continue;
     const size = estimate(candidate);
     // 最新一轮必须保留；后续轮次在预算不足时整组舍弃，避免孤立 tool result。

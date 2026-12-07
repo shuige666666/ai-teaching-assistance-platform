@@ -15,7 +15,7 @@ const StreamChunkSchema = z.object({
         function: z.object({ name: z.string().optional(), arguments: z.string().optional() }).optional(),
       })).optional(),
     }),
-  })).min(1),
+  })).default([]),
   usage: z.object({ prompt_tokens: z.number().int().nonnegative().nullish(), completion_tokens: z.number().int().nonnegative().nullish() }).nullish(),
 });
 
@@ -58,7 +58,7 @@ export class OpenAICompatibleAgentAdapter implements AgentAdapter {
           messages: [{ role: "system", content: input.systemPrompt }, ...input.messages.map(toProviderMessage)],
           tools: input.tools,
           tool_choice: "auto",
-          temperature: 0.2,
+          temperature: input.temperature ?? 0.2,
           stream: true,
           stream_options: { include_usage: true },
         }),
@@ -91,17 +91,18 @@ export class OpenAICompatibleAgentAdapter implements AgentAdapter {
           try { json = JSON.parse(data); } catch { continue; }
           const parsed = StreamChunkSchema.safeParse(json);
           if (!parsed.success) continue;
-          sawEvent = true;
           const choice = parsed.data.choices[0];
-          if (choice.delta.reasoning_content) yield { type: "reasoning_delta", text: choice.delta.reasoning_content };
-          if (choice.delta.content) yield { type: "text_delta", text: choice.delta.content };
-          for (const call of choice.delta.tool_calls ?? []) {
+          if (!choice && !parsed.data.usage) continue;
+          sawEvent = true;
+          if (choice?.delta.reasoning_content) yield { type: "reasoning_delta", text: choice.delta.reasoning_content };
+          if (choice?.delta.content) yield { type: "text_delta", text: choice.delta.content };
+          for (const call of choice?.delta.tool_calls ?? []) {
             yield { type: "tool_call_delta", index: call.index, id: call.id, name: call.function?.name, argumentsDelta: call.function?.arguments };
           }
-          if (choice.finish_reason || parsed.data.usage) {
+          if (choice?.finish_reason || parsed.data.usage) {
             yield {
               type: "finish",
-              finishReason: choice.finish_reason ?? undefined,
+              finishReason: choice?.finish_reason ?? undefined,
               usage: parsed.data.usage ? { inputTokens: parsed.data.usage.prompt_tokens ?? undefined, outputTokens: parsed.data.usage.completion_tokens ?? undefined } : undefined,
             };
           }

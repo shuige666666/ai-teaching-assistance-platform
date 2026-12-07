@@ -77,10 +77,12 @@ test("mock 课程从创建、导出、互动、测验到刷新恢复", async ({ 
     expect(slideBox).not.toBeNull();
     expect(slideBox!.width / slideBox!.height).toBeCloseTo(16 / 9, 1);
 
-    // M12：同一侧栏完成可见思考、只读工具、两级折叠和刷新恢复。
-    await page.getByRole("switch", { name: "智能修订", exact: true }).click();
-    const agentDrawer = page.getByRole("complementary", { name: "课程修订对话" });
+    // M12：同一「智能对话」侧栏默认进入答疑讲解模式，支持双模式切换、可见思考、只读工具、公式渲染、两级折叠和刷新恢复。
+    await page.getByRole("switch", { name: "智能对话", exact: true }).click();
+    const agentDrawer = page.getByRole("complementary", { name: "智能对话" });
     await expect(agentDrawer).toBeVisible();
+    await expect(agentDrawer.getByRole("radio", { name: "答疑讲解" })).toHaveAttribute("aria-checked", "true");
+    await expect(agentDrawer.getByRole("radio", { name: "课程修订" })).toHaveAttribute("aria-checked", "false");
     // 宽屏拖动侧栏后课堂与侧栏使用同一宽度变量，关闭重开仍保留本机偏好。
     const resizeHandle = page.locator(".agent-drawer-resize");
     // hover 等待把手位置稳定，避免入场动画期间读取的坐标在按下鼠标前已经失效。
@@ -96,14 +98,15 @@ test("mock 课程从创建、导出、互动、测验到刷新恢复", async ({ 
     await expect.poll(async () => (await agentDrawer.boundingBox())?.width).toBeGreaterThan(drawerBefore!.width + 50);
     const drawerAfter = await agentDrawer.boundingBox();
     await page.getByRole("button", { name: "关闭", exact: true }).click();
-    await page.getByRole("switch", { name: "智能修订", exact: true }).click();
+    await page.getByRole("switch", { name: "智能对话", exact: true }).click();
     await expect.poll(async () => (await agentDrawer.boundingBox())?.width).toBeCloseTo(drawerAfter!.width, 0);
-    await page.getByRole("textbox", { name: "继续讨论，或描述要修改的页面内容…" }).fill("请检查当前课堂有几页，不要修改课程。");
+    await page.getByRole("textbox", { name: "围绕当前页提问，例如看不懂的概念、公式或材料细节…" }).fill("请检查当前课堂有几页，不要修改课程。");
     await page.getByRole("button", { name: /发送/ }).click();
     const answer = page.locator(".agent-answer").last();
     await expect(answer.getByText("已完成课堂读取", { exact: true })).toBeVisible();
     await expect(answer.locator("strong")).toHaveText("已完成课堂读取");
     await expect(answer.locator("table")).toContainText("页面清单");
+    await expect(answer.locator(".katex").first()).toBeVisible();
     const thinkingCard = page.locator("details.agent-thinking");
     const toolGroup = page.locator("details.agent-tool-group");
     await expect(thinkingCard).not.toHaveAttribute("open", "");
@@ -114,9 +117,14 @@ test("mock 课程从创建、导出、互动、测验到刷新恢复", async ({ 
     await toolCard.locator(":scope > summary").click();
     await expect(toolCard.getByText("入参", { exact: true })).toBeVisible();
     await expect(toolCard.getByText("结果原文", { exact: true })).toBeVisible();
+    // 切换到课程修订模式后输入框提示随之切换，不破坏当前会话历史。
+    await agentDrawer.getByRole("radio", { name: "课程修订" }).click();
+    await expect(agentDrawer.getByRole("radio", { name: "课程修订" })).toHaveAttribute("aria-checked", "true");
+    await expect(page.getByRole("textbox", { name: "描述要修改的页面内容、讲稿或页序调整…" })).toBeVisible();
     await page.getByRole("button", { name: "关闭", exact: true }).click();
     await page.reload();
-    await page.getByRole("switch", { name: "智能修订", exact: true }).click();
+    await page.getByRole("switch", { name: "智能对话", exact: true }).click();
+    await expect(agentDrawer.getByRole("radio", { name: "答疑讲解" })).toHaveAttribute("aria-checked", "true");
     await expect(page.locator("details.agent-tool-group")).toHaveCount(1);
     await page.getByRole("button", { name: "关闭", exact: true }).click();
 
