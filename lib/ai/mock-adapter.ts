@@ -173,7 +173,8 @@ export class MockAIAdapter implements AIAdapter {
     // 确定性的测验夹具同样经过题型、答案与数量校验。
     const tasks=readPromptJson<Array<{name:string;action:string;single?:boolean}>>(input.userPrompt,"任务 JSON");
     if(tasks) {
-      const avoid = new Set(readPromptJson<string[]>(input.userPrompt, "避免重复") ?? []);
+      const avoid = new Set((readPromptJson<string[]>(input.userPrompt, "避免重复") ?? [])
+        .map((prompt) => prompt.replace(/\s/g, "").toLowerCase()));
       const questions=tasks.map(({name,action,single},i)=>{
         const multi=!single && i%2===1;
         const base = `【${action}】${input.userPrompt.includes("模式：练习")?"练习 · ":""}学习“${name}”时，${multi?"哪些做法有助于检查理解？":"哪种方法能验证自己的理解？"}`;

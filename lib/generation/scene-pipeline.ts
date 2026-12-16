@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { planTasks } from "@/lib/domain/assessment";
-import { generateQuestions } from "./question-batch";
+import { generateQuestions, QUESTION_VERSION } from "./question-batch";
 import type { AIAdapter, GenerateTextInput, GenerateTextResult } from "@/lib/ai/contracts";
 import { AIAdapterError, type AIErrorCode } from "@/lib/ai/contracts";
 import type { Course, GenerationMetadata, Scene, SceneOutline } from "@/lib/domain/schemas";
@@ -75,7 +75,7 @@ export async function generateScene(
       : buildInteractivePrompt(input.course, input.outline, previousSummary);
   const materialRules = input.materialContext?.length ? `\n${MATERIAL_GENERATION_RULES}` : "";
   const finalPlan = input.course.schemaVersion === 6 && input.outline.type === "quiz" ? input.outline.assessmentPlan : undefined;
-  const promptVersion = (finalPlan ? "scene-quiz.v3" : promptSpec.version) + (materialRules ? "+materials.v1" : "");
+  const promptVersion = (finalPlan ? QUESTION_VERSION : promptSpec.version) + (materialRules ? "+materials.v1" : "");
   const systemPrompt = promptSpec.system + materialRules;
 
   function attemptOptions(options: ErrorOptions = {}) {

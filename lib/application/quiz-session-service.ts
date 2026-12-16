@@ -3,7 +3,7 @@ import { createAIAdapter } from "@/lib/ai/factory";
 import { coursePoints, makePlan, planTasks } from "@/lib/domain/assessment";
 import { SheetError, updateSheet, type Sheet, type Action } from "@/lib/domain/quiz-session";
 import type { Course } from "@/lib/domain/schemas";
-import { generateQuestions } from "@/lib/generation/question-batch";
+import { generateQuestions, QUESTION_VERSION } from "@/lib/generation/question-batch";
 import { buildMaterialContext } from "@/lib/materials/context";
 import { getCourseRepository } from "@/lib/repository";
 import { readSheets, createSheet, commitSheet } from "@/lib/repository/quiz-sessions";
@@ -88,7 +88,7 @@ export async function generateSubset(
     },
     { practice, avoid, single, materials },
   );
-  return { questions, usage: { calls, tokens: completeUsage ? tokens : null, ms: Date.now() - started, model, repairs, promptVersion: "scene-quiz.v3" } };
+  return { questions, usage: { calls, tokens: completeUsage ? tokens : null, ms: Date.now() - started, model, repairs, promptVersion: QUESTION_VERSION } };
 }
 
 /** 单次只生成一批，失败时保留已完成批次，长请求不持有数据库事务。 */
