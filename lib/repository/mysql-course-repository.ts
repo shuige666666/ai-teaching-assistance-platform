@@ -141,7 +141,7 @@ export class MySQLCourseRepository implements CourseRepository {
   async list(): Promise<CourseSummary[]> {
     let rows: CourseRow[];
     try {
-      [rows] = await this.pool.query<CourseRow[]>("SELECT * FROM courses WHERE schema_version IN (?, ?) ORDER BY updated_at DESC", [4, CURRENT_SCHEMA_VERSION]);
+      [rows] = await this.pool.query<CourseRow[]>("SELECT * FROM courses WHERE schema_version IN (?, ?, ?) ORDER BY updated_at DESC", [4, 5, CURRENT_SCHEMA_VERSION]);
     } catch (error) {
       rethrowQueryError(error);
     }
@@ -207,7 +207,12 @@ export class MySQLCourseRepository implements CourseRepository {
             [material.id, course.id, index + 1, JSON.stringify(material)]);
         }
       }
-      // quiz 场景正式替换后，旧题目的作答必须与课程更新在同一事务清理。
+      // 仅撤回教师确认有误的版本，与替换后的课程同事务发布。
+      for (const questionId of options.withdrawQuestionIds ?? []) {
+        await connection.execute("INSERT INTO quiz_withdrawals (course_id,question_id,withdrawn_at) VALUES (?,?,?)",
+          [course.id,questionId,Date.now()]);
+      }
+      // 旧版课程没有答卷快照，沿用原先的清理方式。
       if (options.clearQuizAttemptsForSceneId) {
         await connection.execute<ResultSetHeader>(
           "DELETE FROM quiz_attempts WHERE course_id = ? AND scene_id = ?",

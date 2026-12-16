@@ -170,6 +170,24 @@ export class MockAIAdapter implements AIAdapter {
     const injected = this.responses.shift();
     if (injected !== undefined) return { text: injected, provider: "mock", model: `mock-${input.stage}-v1` };
 
+    // 确定性的测验夹具同样经过题型、答案与数量校验。
+    const tasks=readPromptJson<Array<{name:string;action:string;single?:boolean}>>(input.userPrompt,"任务 JSON");
+    if(tasks) {
+      const avoid = new Set(readPromptJson<string[]>(input.userPrompt, "避免重复") ?? []);
+      const questions=tasks.map(({name,action,single},i)=>{
+        const multi=!single && i%2===1;
+        const base = `【${action}】${input.userPrompt.includes("模式：练习")?"练习 · ":""}学习“${name}”时，${multi?"哪些做法有助于检查理解？":"哪种方法能验证自己的理解？"}`;
+        let prompt = base;
+        for (let n = 2; avoid.has(prompt.replace(/\s/g, "").toLowerCase()); n++) {
+          prompt = `情境 ${n} · ${base}`;
+        }
+        return {type:multi?"multiple_choice":"single_choice",prompt,
+          options:multi?["用实例推演","对照适用条件","忽略题设限制"]:["换一个例子独立推演","只背题目编号","跳过关键步骤"],
+          correctOptionIndexes:multi?[0,1]:[0],explanation:"独立推演并核对条件，才能判断结论是否适用。",hint:"想一想怎样验证结论。",reasons:["推演可以验证结论",multi?"条件决定适用范围":"编号与知识无关","会遗漏影响结论的条件"]};
+      });
+      return {text:JSON.stringify({questions}),provider:"mock",model:"mock-questions-v3",usage:{inputTokens:0,outputTokens:0}};
+    }
+
     if (input.stage === "scene" || input.userPrompt.includes("场景类型：") || input.userPrompt.includes("修复对象：scene")) {
       return { text: JSON.stringify(createMockScene(input.userPrompt)), provider: "mock", model: "mock-scene-v2", usage: { inputTokens: 0, outputTokens: 0 } };
     }

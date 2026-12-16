@@ -14,11 +14,16 @@ export function toEditableQuizQuestions(content: QuizContent): EditableQuizQuest
 }
 
 /** 校验无 ID 题目并由服务端统一创建最终问题、选项 ID。 */
-export function buildQuizQuestions(questions: EditableQuizQuestion[]) {
-  return questions.map((input) => {
+export function buildQuizQuestions(questions: EditableQuizQuestion[], original?: QuizContent) {
+  const old = original && toEditableQuizQuestions(original);
+  return questions.map((input, i) => {
     const question = EditableQuizQuestionSchema.parse(input);
+    const previous=original?.questions[i];
+    // 修改解析不改变题目版本，保留未动题目的选项与作答引用。
+    if(previous?.task && old && JSON.stringify({...old[i],explanation:question.explanation})===JSON.stringify(question)) return {...previous,explanation:question.explanation};
     const options = question.options.map((label) => ({ id: randomUUID(), label }));
     return {
+      ...(previous?.task ? {itemId:previous.itemId, task:{...previous.task,hint:undefined,reasons:undefined}} : {}),
       id: randomUUID(),
       type: question.type,
       prompt: question.prompt,

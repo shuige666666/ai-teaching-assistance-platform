@@ -96,6 +96,7 @@ export class CourseDeckService {
   async move(courseId: string, expectedRevision: number, sceneId: string, toPosition: number): Promise<CourseDeckResult> {
     const current = requireEditableCourse(await this.repository.get(courseId), expectedRevision);
     const { outline, position } = sceneContext(current, sceneId);
+    if (current.schemaVersion===6 && position !== toPosition && (outline.type==="quiz" || toPosition===current.outlines.length)) throw new AgentApplicationError("INVALID_ARGUMENT","课程测验须保留在最后一页");
     if (toPosition < 1 || toPosition > current.outlines.length) throw new AgentApplicationError("INVALID_ARGUMENT", `目标页码必须在 1～${current.outlines.length} 之间`);
     if (toPosition === position) {
       return { operation: "move", changed: false, beforeRevision: current.revision, afterRevision: current.revision, sceneId, outlineId: outline.id, beforePosition: position, afterPosition: position, beforeTitle: outline.title, afterTitle: outline.title };
@@ -114,6 +115,7 @@ export class CourseDeckService {
     const { scene, outline, position } = sceneContext(current, sceneId);
     if (current.outlines.length <= 4) throw new AgentApplicationError("INVALID_COURSE_STATE", "课程至少保留 4 个页面，不能删除当前页", 409);
     const remainingIds = current.outlines.filter((item) => item.id !== outline.id).map((item) => item.id);
+    if (current.schemaVersion===6 && scene.type==="quiz") throw new AgentApplicationError("INVALID_ARGUMENT","不能删除唯一的课程测验");
     // 删除前先验证候选课程的结构约束，但不把候选半成品保存到数据库。
     const reduced = {
       ...current,

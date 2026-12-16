@@ -104,6 +104,7 @@ export class SceneGenerationService {
     current = await recoverExpiredInsertOperation(this.repository, current, this.now());
     if (current.status !== "ready" || current.activeOperation) throw new SceneApplicationError("INVALID_COURSE_STATE", "只有没有生成任务的 ready 课程可以新增页面");
     if (current.outlines.length >= 8 || current.requestedSceneCount >= 8) throw new SceneApplicationError("INVALID_COURSE_STATE", "课程最多包含 8 个页面");
+    if (current.schemaVersion === 6 && (outline.type === "quiz" || position > current.outlines.length)) throw new SceneApplicationError("INVALID_COURSE_STATE", "请在末测前新增教学页");
     if (position < 1 || position > current.outlines.length + 1) throw new SceneApplicationError("INVALID_COURSE_STATE", `新增页位置必须在 1～${current.outlines.length + 1} 之间`);
     if (current.outlines.some((item) => item.id === outline.id)) throw new SceneApplicationError("INVALID_COURSE_STATE", "新增页 ID 与已有大纲冲突");
 
@@ -205,7 +206,7 @@ export class SceneGenerationService {
       throw new SceneApplicationError("INVALID_COURSE_STATE", "运行失败重生成只适用于 interactive 场景");
     }
     if (options.kind === "revise" && oldScene.type === "quiz" && !options.confirmQuizAttemptDeletion) {
-      throw new SceneApplicationError("INVALID_COURSE_STATE", "修订测验前必须确认清理本场旧作答记录");
+      throw new SceneApplicationError("INVALID_COURSE_STATE", current.schemaVersion===6?"请先确认更新本场测验":"修订测验前必须确认清理本场旧作答记录");
     }
     if ((current.activeOperation && !expired) || (!["ready", "partial_failed"].includes(current.status) && !expired)) {
       throw new SceneApplicationError("INVALID_COURSE_STATE", "课程已有生成操作，请稍后刷新重试");
@@ -242,7 +243,7 @@ export class SceneGenerationService {
         sceneProgress: latest.sceneProgress.map((item) => item.outlineId === outlineId ? { ...item, lastError: undefined, updatedAt: this.now() } : item),
         lastError: settledStatus === "ready" ? undefined : current.lastError,
         updatedAt: this.now(),
-      }), latest.revision, options.kind === "revise" && oldScene.type === "quiz" ? { clearQuizAttemptsForSceneId: oldScene.id } : undefined);
+      }), latest.revision, current.schemaVersion === 5 && options.kind === "revise" && oldScene.type === "quiz" ? { clearQuizAttemptsForSceneId: oldScene.id } : undefined);
     } catch (error) {
       const failure = signal.aborted && !(error instanceof SceneGenerationError)
         ? new SceneGenerationError("AI_TIMEOUT", "场景替换已取消或超时，原场景已保留", true, upstreamCalls, undefined, { cause: error }) : error;
@@ -269,6 +270,10 @@ export class SceneGenerationService {
     const outline = current.outlines.find((item) => item.id === outlineId);
     if (!outline) throw new SceneApplicationError("OUTLINE_NOT_FOUND", "场景大纲不存在或不属于当前课程");
     const progress = current.sceneProgress.find((item) => item.outlineId === outlineId);
+    // 避免对失败或尚未生成的页面出题。
+    if (current.schemaVersion === 6 && outline.type === "quiz" && current.sceneProgress.some(p=>p.outlineId!==outlineId && p.status!=="ready")) {
+      throw new SceneApplicationError("INVALID_COURSE_STATE","请先补齐测验前的教学页");
+    }
     // 3. 检查这一场是否处于可以生成或重试的状态。
     const expiredOperation = current.activeOperation?.stage === "scene" && current.activeOperation.outlineId === outlineId && current.activeOperation.expiresAt <= this.now();
     if (!progress || (!["pending", "failed"].includes(progress.status) && !(progress.status === "generating" && expiredOperation))) {

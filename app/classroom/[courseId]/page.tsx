@@ -1,3 +1,4 @@
+import {learnerCourse} from "@/lib/domain/learner-course";
 import Link from "next/link";
 import { ClassroomWorkspace } from "@/components/course/classroom-workspace";
 import { StatePage } from "@/components/layout/state-page";
@@ -6,7 +7,7 @@ import { mapRepositoryError } from "@/lib/repository/error-response";
 
 export const dynamic = "force-dynamic";
 
-export default async function ClassroomPage({ params }: { params: Promise<{ courseId: string }> }) {
+export default async function ClassroomPage({ params,searchParams }: { params: Promise<{ courseId: string }>; searchParams:Promise<{page?:string}> }) {
   const { courseId } = await params;
   let course;
   try {
@@ -51,5 +52,6 @@ export default async function ClassroomPage({ params }: { params: Promise<{ cour
     );
   }
 
-  return <ClassroomWorkspace course={course} />;
+  const {page}=await searchParams;
+  return <ClassroomWorkspace course={learnerCourse(course)} initialIndex={Math.max(0,course.scenes.findIndex(s=>s.outlineId===page))} />;
 }

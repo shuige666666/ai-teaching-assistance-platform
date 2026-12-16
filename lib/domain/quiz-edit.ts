@@ -17,8 +17,9 @@ export const EditableQuizQuestionSchema = z.object({
 
 export const EditQuizSceneInputSchema = z.object({
   expectedRevision: z.number().int().nonnegative(),
+  withdrawQuestionIds: z.array(z.uuid()).max(5).optional(),
   confirmQuizAttemptDeletion: z.literal(true),
-  questions: z.array(EditableQuizQuestionSchema).min(1).max(3),
+  questions: z.array(EditableQuizQuestionSchema).min(1).max(5),
 }).strict();
 
 export type EditQuizSceneInput = z.infer<typeof EditQuizSceneInputSchema>;

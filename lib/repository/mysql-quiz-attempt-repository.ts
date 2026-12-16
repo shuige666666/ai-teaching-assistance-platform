@@ -8,7 +8,7 @@ import type { QuizAttemptRepository } from "./quiz-attempt-repository";
 interface QuizAttemptRow extends RowDataPacket {
   id: string;
   course_id: string;
-  scene_id: string;
+  scene_id: string | null;
   question_id: string;
   selected_option_ids_json: string | string[];
   correct: number | boolean;

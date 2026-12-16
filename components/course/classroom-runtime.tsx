@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { CourseAgentDrawer } from "@/components/agent/course-agent-drawer";
 import { Brand } from "@/components/layout/app-header";
+import {QuizWorkspace} from "./quiz-workspace";
 import { QuizEditDialog } from "@/components/course/quiz-edit-dialog";
 import { ExportButton } from "@/components/export/export-button";
 import { SceneRenderer } from "@/components/renderers/scene-renderer";
@@ -41,7 +42,7 @@ const sceneTypes = {
   interactive: { label: "互动", icon: Puzzle },
 } as const;
 
-export function ClassroomRuntime({ course: initialCourse }: { course: Course }) {
+export function ClassroomRuntime({ course: initialCourse, initialIndex=0 }: { course: Course; initialIndex?: number }) {
   const [course, setCourse] = useState(initialCourse);
   const [agentOpen, setAgentOpen] = useState(false);
   const [agentDraft, setAgentDraft] = useState("");
@@ -53,7 +54,7 @@ export function ClassroomRuntime({ course: initialCourse }: { course: Course }) 
   const [regenerating, setRegenerating] = useState(false);
   const [quizEditorOpen, setQuizEditorOpen] = useState(false);
   const regenerationRequest = useRef<AbortController | null>(null);
-  const [sceneIndex, setSceneIndex] = useState(0);
+  const [sceneIndex, setSceneIndex] = useState(initialIndex);
   const sceneRailRef = useRef<HTMLElement>(null);
   const [continuousPlay, setContinuousPlay] = useState(false);
   const [browserSpeechEnabled, setBrowserSpeechEnabled] = useState(false);
@@ -64,6 +65,7 @@ export function ClassroomRuntime({ course: initialCourse }: { course: Course }) 
   const playback = usePlaybackController(scene, browserSpeechEnabled, continuousPlay);
   const speech = scene.actions.find((action) => action.type === "speech");
   const courseProgress = ((sceneIndex + playback.progress / 100) / course.scenes.length) * 100;
+  const finalPlan=course.schemaVersion===6 && scene.type==="quiz"?course.outlines.at(-1)?.assessmentPlan:undefined;
   const isPartialPreview = course.status !== "ready" || course.scenes.length < course.requestedSceneCount;
 
   // 离开课堂时取消请求，避免迟到响应写入已离开的页面。
@@ -298,7 +300,7 @@ export function ClassroomRuntime({ course: initialCourse }: { course: Course }) 
           <small>REV.{course.revision} · {(course.scenes[0]?.generation.provider ?? "unknown").toUpperCase()}{isPartialPreview ? " · PARTIAL PREVIEW" : ""}</small>
         </div>
         <div className="classroom-actions">
-          <button
+          {!finalPlan && <button
             className={`classroom-agent-switch${agentOpen ? " is-active" : ""}`}
             type="button"
             role="switch"
@@ -310,8 +312,8 @@ export function ClassroomRuntime({ course: initialCourse }: { course: Course }) 
             <Bot aria-hidden="true" />
             <span className="classroom-agent-switch__label">智能对话</span>
             <span className="classroom-agent-switch__track" aria-hidden="true"><i /></span>
-          </button>
-          <SceneMaterialSources key={scene.id} scene={scene} />
+          </button>}
+          {!finalPlan&&<SceneMaterialSources key={scene.id} scene={scene} />}
           <ExportButton course={course} />
           <Link className="toolbar-button exit-link" href={`/generation/${course.id}`} title="返回课程制作页"><LogOut aria-hidden="true" /><span className="toolbar-button__label">退出课堂</span></Link>
         </div>
@@ -336,6 +338,10 @@ export function ClassroomRuntime({ course: initialCourse }: { course: Course }) 
           })}
         </nav>
 
+        {finalPlan ? <QuizWorkspace courseId={course.id} key={scene.id} finalCount={finalPlan.slots.length} points={finalPlan.points} onFinish={playback.completeLearner} onReview={id=>{
+          const i=course.scenes.findIndex(s=>s.outlineId===id);
+          if(i>=0)moveTo(i);
+        }}/> : <>
         <section className={`classroom-stage${scene.type === "slide" ? " classroom-stage--slide" : scene.type === "interactive" ? " classroom-stage--interactive" : ""}`}>
           {isPartialPreview ? (
             <div className="partial-course-notice" role="status">
@@ -409,13 +415,13 @@ export function ClassroomRuntime({ course: initialCourse }: { course: Course }) 
           ) : <blockquote tabIndex={0} aria-label="当前场景讲解文本，可上下滚动">{speech?.type === "speech" ? speech.text : "当前场景没有讲解动作。"}</blockquote>}
           {scene.type === "quiz" ? <button className="btn btn--secondary btn--block scene-quiz-edit-toggle" type="button" disabled={regenerating} onClick={() => setQuizEditorOpen(true)}><SquarePen aria-hidden="true" />手动调整题目</button> : null}
           {regenerating ? <p className="scene-regenerate-status" role="status"><span className="spinner" aria-hidden="true" />正在重新生成当前互动…</p> : null}
-        </aside>
+        </aside></>}
       </div>
 
       {quizEditorOpen && scene.type === "quiz" ? <QuizEditDialog scene={scene} onClose={() => setQuizEditorOpen(false)} onSave={saveQuizQuestions} /> : null}
 
       <CourseAgentDrawer
-        open={agentOpen}
+        open={agentOpen&&!finalPlan}
         courseId={course.id}
         courseTitle={course.title}
         courseRevision={course.revision}

@@ -1,4 +1,4 @@
-import { CURRENT_SCHEMA_VERSION } from "./schemas";
+
 
 const AUTO_UPGRADABLE_SCHEMA_VERSION = 4;
 
@@ -12,7 +12,7 @@ export function upgradeCourseV4ToV5(value: unknown): unknown {
 
   return {
     ...value,
-    schemaVersion: CURRENT_SCHEMA_VERSION,
+    schemaVersion: 5,
     scenes: value.scenes.map((scene) => {
       if (!isRecord(scene) || scene.type !== "quiz" || !isRecord(scene.content) || !Array.isArray(scene.content.questions)) return scene;
       return {

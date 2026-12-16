@@ -2,6 +2,7 @@ import type { Course, CourseSummary } from "@/lib/domain/schemas";
 import type { CourseMaterial } from "@/lib/materials/types";
 
 export type CourseSaveOptions = {
+  withdrawQuestionIds?: string[];
   clearQuizAttemptsForSceneId?: string;
   replaceMaterials?: CourseMaterial[];
 };

@@ -86,7 +86,7 @@ describe("ready 单场景替换", () => {
     expect(ReviseSceneInputSchema.parse({ expectedRevision: 1, instruction: "减少文字" }).confirmQuizAttemptDeletion).toBe(false);
   });
 
-  it("slide 使用用户意见完整再生成，quiz 必须确认清理旧作答", async () => {
+  it("slide 使用用户意见完整再生成，新版末测须确认后更新", async () => {
     const { repository, mock, course } = await setup();
     const slide = course.scenes.find((scene) => scene.type === "slide")!;
     const quiz = course.scenes.find((scene) => scene.type === "quiz")!;
@@ -99,7 +99,7 @@ describe("ready 单场景替换", () => {
     expect(afterSlide.scenes.find((scene) => scene.outlineId === slide.outlineId)).toMatchObject({ type: "slide" });
     expect(afterSlide.scenes.find((scene) => scene.outlineId === slide.outlineId)?.id).not.toBe(slide.id);
     const callsAfterSlide = vi.mocked(adapter.generateText).mock.calls.length;
-    await expect(service.revise(course.id, quiz.outlineId, afterSlide.revision, "quiz-without-confirm", { instruction: "增加情境题" })).rejects.toThrow("必须确认清理");
+    await expect(service.revise(course.id, quiz.outlineId, afterSlide.revision, "quiz-without-confirm", { instruction: "增加情境题" })).rejects.toThrow("请先确认更新本场测验");
     expect(vi.mocked(adapter.generateText)).toHaveBeenCalledTimes(callsAfterSlide);
     const afterQuiz = await service.revise(course.id, quiz.outlineId, afterSlide.revision, "quiz-revision", { instruction: "增加一个情境判断题", confirmQuizAttemptDeletion: true });
     expect(afterQuiz.scenes.find((scene) => scene.outlineId === quiz.outlineId)).toMatchObject({ type: "quiz" });

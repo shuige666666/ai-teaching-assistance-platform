@@ -1,5 +1,8 @@
 "use client";
 
+import { AssessmentSettings } from "./assessment-plan";
+import { FinalEditor } from "./final-editor";
+import {coursePoints,makePlan} from "@/lib/domain/assessment";
 import { CourseMaterialsPanel } from "./course-materials-panel";
 import { LineListTextarea } from "./line-list-textarea";
 
@@ -273,12 +276,15 @@ export function GenerationWorkspace({ initialCourse }: { initialCourse: Course }
 
   function updateOutline(index: number, changes: Partial<SceneOutline>) {
     // 1. 先更新页面上的大纲内容，暂时不保存到数据库。
-    setCourse((current) => ({
-      ...current,
-      outlines: current.outlines.map((item, itemIndex) =>
-        itemIndex === index ? { ...item, ...changes } : item,
-      ),
-    }));
+    setCourse((current) => {
+      const outlines=current.outlines.map((item,i)=>i===index?{...item,...changes}:item);
+      const last=outlines.at(-1);
+      if(changes.keyPoints&&last?.assessmentPlan&&index!==outlines.length-1){
+        const {slots}=last.assessmentPlan;
+        outlines[outlines.length-1]={...last,assessmentPlan:makePlan(coursePoints(outlines),slots.length,slots)};
+      }
+      return {...current,outlines};
+    });
     setDirty(true);
     setSavedNotice(null);
   }
@@ -519,6 +525,7 @@ export function GenerationWorkspace({ initialCourse }: { initialCourse: Course }
       const progress = current.sceneProgress.find((item) => item.outlineId === outline.id);
       // 3. 只处理状态为 pending 的场景。
       if (progress?.status !== "pending") continue;
+      if(current.schemaVersion===6 && outline.type==="quiz" && current.sceneProgress.some(p=>p.outlineId!==outline.id && p.status!=="ready")) break;
       const result = await generateOneScene(current, outline.id);
       current = result.course;
       if (result.failed) failureCount += 1;
@@ -576,6 +583,7 @@ export function GenerationWorkspace({ initialCourse }: { initialCourse: Course }
     setError(null);
     try {
       const result = await generateOneScene(course, outlineId);
+      if(!result.failed && result.course.schemaVersion===6 && result.course.sceneProgress.at(-1)?.status==="pending" && result.course.sceneProgress.slice(0,-1).every(p=>p.status==="ready")) await generatePendingScenes(result.course);
       if (!result.failed && result.course.status === "ready")
         setSavedNotice("失败场景已修复，整门课程现在可以进入课堂。");
       router.refresh();
@@ -822,6 +830,10 @@ export function GenerationWorkspace({ initialCourse }: { initialCourse: Course }
                                 onChange={(keyPoints) => updateOutline(index, { keyPoints })}
                               />
                             </label>
+                            {course.schemaVersion===6 && outline.type==="quiz" && <>
+                              <AssessmentSettings outline={outline} disabled={!editable||busy!==null} change={patch=>updateOutline(index,patch)}/>
+                              {failedCount>0&&progress?.status==="pending"&&<p>请先补齐失败的教学页，随后将自动生成末测。</p>}
+                            </>}
                             {outline.type === "interactive" ? (
                               <div className="outline-field outline-field--widget">
                                 <span>互动设计</span>
@@ -866,6 +878,7 @@ export function GenerationWorkspace({ initialCourse }: { initialCourse: Course }
               <p className="next-step"><Lightbulb aria-hidden="true" /><span>{nextStepText(course, materialsPending)}</span></p>
 
               <div className="aside-actions">
+                {course.status==="ready" && <FinalEditor course={course}/>}
                 {course.status === "ready" ? (
                   <Link className="btn btn--primary btn--lg btn--block" href={`/classroom/${course.id}`}>
                     <Presentation aria-hidden="true" />进入课堂

@@ -122,7 +122,7 @@ export class CourseAgentToolRegistry {
         }, ["sceneId", "expectedRevision", "intent", "operations"]) } },
         execute: async (courseId, raw) => {
           const prepared = await patch.prepareScenePatch(courseId, PatchStageInputSchema.parse(raw));
-          if (prepared.quizQuestionsChanged) return { kind: "confirmation", payload: { kind: "patch", ...prepared }, confirmationKind: "patch", execution: "short", summary: "修改测验题目将清理本场旧作答记录" };
+          if (prepared.quizQuestionsChanged) return { kind: "confirmation", payload: { kind: "patch", ...prepared }, confirmationKind: "patch", execution: "short", summary: "修改测验需确认。新版保留历史答卷，旧版清理本场旧作答记录" };
           const result = await patch.commitPrepared(prepared);
           return { kind: "completed", result, courseUpdate: updateForScene(result, result.affectedSceneIds[0]) };
         },
@@ -178,7 +178,7 @@ export class CourseAgentToolRegistry {
           if (!scene) throw new AgentApplicationError("NOT_FOUND", "目标页面不存在或不属于当前课程", 404);
           if (scene.type === "quiz") {
             const outline = course.outlines.find((item) => item.id === scene.outlineId);
-            const summary = `重新生成第 ${outline?.order ?? scene.order} 页《${scene.title}》测验，将更换题目并清理本页旧作答记录`;
+            const summary = `重新生成第 ${outline?.order ?? scene.order} 页《${scene.title}》测验，将更换题目，${course.schemaVersion===6?'保留历史答卷':'清理本页旧作答记录'}`;
             return {
               kind: "confirmation", confirmationKind: "regenerate_quiz", execution: "long",
               payload: { kind: "regenerate_quiz", courseId, baseRevision: input.expectedRevision, sceneId: scene.id, outlineId: scene.outlineId, instruction: input.instruction, summary },

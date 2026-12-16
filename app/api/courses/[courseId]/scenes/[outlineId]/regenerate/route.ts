@@ -1,3 +1,4 @@
+import {learnerCourse} from "@/lib/domain/learner-course";
 import { NextResponse } from "next/server";
 import { createAIAdapter } from "@/lib/ai/factory";
 import { RegenerateFailedInteractiveInputSchema, mapOutlineError, readLimitedJson } from "@/lib/application/outline-api";
@@ -20,7 +21,7 @@ export async function POST(request: Request, context: { params: Promise<{ course
       });
     const scene = course.scenes.find((item) => item.outlineId === outlineId)!;
     operation.success({ provider: scene.generation.provider, model: scene.generation.model, upstreamCalls: scene.generation.upstreamCalls });
-    return NextResponse.json({ success: true, data: { course, scene }, meta: scene.generation });
+    return NextResponse.json({ success: true, data: { course: learnerCourse(course), scene }, meta: scene.generation });
   } catch (error) {
     operation.failure(error);
     const mapped = mapOutlineError(error, requestId);

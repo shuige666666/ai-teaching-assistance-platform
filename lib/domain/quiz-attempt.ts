@@ -7,6 +7,7 @@ export const QuizAttemptInputSchema = z.object({
 }).strict();
 
 export const QuizAttemptSchema = QuizAttemptInputSchema.extend({
+  sceneId: z.string().min(1).nullable(),
   id: z.string().min(1),
   courseId: z.string().min(1),
   correct: z.boolean(),

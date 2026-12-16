@@ -21,12 +21,15 @@ function emptyQuestion(): EditableQuizQuestion {
   return { type: "single_choice", prompt: "", options: ["", ""], correctOptionIndexes: [0], explanation: "" };
 }
 
-export function QuizEditDialog({ scene, onClose, onSave }: {
+export function QuizEditDialog({ scene, onClose, onSave, onReplace, sources }: {
   scene: QuizScene;
+  sources?: { id: string; order: number; title: string }[];
+  onReplace?:(index:number)=>Promise<EditableQuizQuestion>;
   onClose: () => void;
-  onSave: (questions: EditableQuizQuestion[]) => Promise<void>;
+  onSave: (questions: EditableQuizQuestion[], withdrawn:string[]) => Promise<void>;
 }) {
   const [questions, setQuestions] = useState(() => toDraft(scene));
+  const [withdrawn,setWithdrawn]=useState<string[]>([]);
   const [confirmed, setConfirmed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
@@ -67,7 +70,7 @@ export function QuizEditDialog({ scene, onClose, onSave }: {
     setSaving(true);
     setError(undefined);
     try {
-      await onSave(questions.map((question) => ({ ...question, prompt: question.prompt.trim(), explanation: question.explanation.trim(), options: question.options.map((option) => option.trim()) })));
+      await onSave(questions.map((question) => ({ ...question, prompt: question.prompt.trim(), explanation: question.explanation.trim(), options: question.options.map((option) => option.trim()) })),withdrawn);
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "题目保存失败，请重试");
       setSaving(false);
@@ -77,8 +80,8 @@ export function QuizEditDialog({ scene, onClose, onSave }: {
   return (
     <div className="scene-regeneration-backdrop" role="presentation">
       <section className="quiz-editor-dialog dialog" role="dialog" aria-modal="true" aria-labelledby="quiz-editor-title">
-        <header className="dialog-head"><div><p className="eyebrow">测验编辑 · 不调用模型</p><h2 id="quiz-editor-title">手动调整题目</h2></div><button className="icon-btn" type="button" aria-label="关闭题目编辑器" disabled={saving} onClick={onClose}><X aria-hidden="true" /></button></header>
-        <p className="quiz-editor-intro">直接编辑题干、选项、答案和解析，不调用模型。保存后旧作答会失效。</p>
+        <header className="dialog-head"><div><p className="eyebrow">{onReplace?"课程末测 · 教师预览":"测验编辑 · 不调用模型"}</p><h2 id="quiz-editor-title">手动调整题目</h2></div><button className="icon-btn" type="button" aria-label="关闭题目编辑器" disabled={saving} onClick={onClose}><X aria-hidden="true" /></button></header>
+        <p className="quiz-editor-intro">{onReplace?"手动编辑免费，AI 换题会调用模型。保存后对新答卷生效。":"直接编辑题干、选项、答案和解析，不调用模型。保存后旧作答会失效。"}</p>
         <form onSubmit={submit}>
           <div className="quiz-editor-list">
             {questions.map((question, questionIndex) => (
@@ -86,8 +89,30 @@ export function QuizEditDialog({ scene, onClose, onSave }: {
                 <legend>第 {questionIndex + 1} 题</legend>
                 <div className="quiz-editor-card-head">
                   <label>题型<select value={question.type} disabled={saving} onChange={(event) => updateQuestion(questionIndex, (current) => ({ ...current, type: event.target.value as EditableQuizQuestion["type"], correctOptionIndexes: [current.correctOptionIndexes[0] ?? 0] }))}><option value="single_choice">单选题</option><option value="multiple_choice">多选题</option></select></label>
-                  {questions.length > 1 ? <button className="btn btn--ghost btn--sm quiz-editor-remove" type="button" disabled={saving} onClick={() => setQuestions((current) => current.filter((_, index) => index !== questionIndex))}>删除本题</button> : null}
+                  {onReplace && <><small>{scene.content.questions[questionIndex].task?.point.name}</small><button type="button" className="btn btn--secondary" disabled={saving} onClick={async()=>{
+                    setSaving(true);setError(undefined);
+                    try{const next=await onReplace(questionIndex);updateQuestion(questionIndex,()=>next);}
+                    catch{setError("生成替换题失败，原题已保留");}
+                    finally{setSaving(false);}
+                  }}>AI 换题</button></>}
+                  {!onReplace && questions.length > 1 ? <button className="btn btn--ghost btn--sm quiz-editor-remove" type="button" disabled={saving} onClick={() => setQuestions((current) => current.filter((_, index) => index !== questionIndex))}>删除本题</button> : null}
                 </div>
+                {onReplace && (() => {
+                  const task = scene.content.questions[questionIndex].task;
+                  const source = sources?.find((page) => page.id === task?.point.outlineId);
+                  const unchanged = JSON.stringify(question) === JSON.stringify(toDraft(scene)[questionIndex]);
+                  return <details>
+                    <summary>命题依据 · {source ? `第 ${source.order} 页 · ${source.title}` : "来源页已变更"}</summary>
+                    <p>{task?.action} · {task?.complexity}</p>
+                    {unchanged ? task?.reasons?.map((reason, i) =>
+                      <p key={i}>{String.fromCharCode(65 + i)}　{reason}</p>
+                    ) : <p>题目已调整，请重新核对选项与解析。</p>}
+                  </details>;
+                })()}
+                {onReplace&&<label className="confirm-check"><input type="checkbox" disabled={saving} checked={withdrawn.includes(scene.content.questions[questionIndex].id)} onChange={event=>{
+                  const id=scene.content.questions[questionIndex].id;
+                  setWithdrawn(event.target.checked?[...withdrawn,id]:withdrawn.filter(v=>v!==id));
+                }}/>原题有误，修正后从历史成绩中排除此题</label>}
                 <label>题干<textarea maxLength={300} value={question.prompt} disabled={saving} onChange={(event) => updateQuestion(questionIndex, (current) => ({ ...current, prompt: event.target.value }))} /></label>
                 <div className="quiz-editor-options">
                   <span>选项与正确答案 <small>{question.type === "multiple_choice" ? "至少勾选两项" : "勾选一项"}</small></span>
@@ -105,8 +130,8 @@ export function QuizEditDialog({ scene, onClose, onSave }: {
               </fieldset>
             ))}
           </div>
-          {questions.length < 3 ? <button className="quiz-editor-add-question" type="button" disabled={saving} onClick={() => setQuestions((current) => [...current, emptyQuestion()])}>＋ 新增一道题</button> : null}
-          <label className="confirm-check"><input type="checkbox" checked={confirmed} disabled={saving} onChange={(event) => setConfirmed(event.target.checked)} /><span><strong>确认清理本场旧作答记录</strong><small>题目与选项会使用新的 ID，旧答案无法继续对应。</small></span></label>
+          {!onReplace && questions.length < 3 ? <button className="quiz-editor-add-question" type="button" disabled={saving} onClick={() => setQuestions((current) => [...current, emptyQuestion()])}>＋ 新增一道题</button> : null}
+          <label className="confirm-check"><input type="checkbox" checked={confirmed} disabled={saving} onChange={(event) => setConfirmed(event.target.checked)} /><span>{onReplace?<strong>确认更新，历史答卷将保留</strong>:<><strong>确认清理本场旧作答记录</strong><small>题目与选项会使用新的 ID，旧答案无法继续对应。</small></>}</span></label>
           {error ? <p className="notice notice--danger" role="alert">{error}</p> : null}
           <footer className="dialog-foot"><button className="btn btn--ghost" type="button" disabled={saving} onClick={onClose}>取消修改</button><button className="btn btn--primary" type="submit" disabled={saving || !confirmed || !valid}>{saving ? "正在保存…" : "保存题目"}</button></footer>
         </form>

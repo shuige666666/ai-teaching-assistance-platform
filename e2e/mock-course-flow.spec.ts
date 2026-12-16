@@ -194,27 +194,47 @@ test("mock 课程从创建、导出、互动、测验到刷新恢复", async ({ 
     await expect(page.getByText("STATIC FALLBACK")).toBeVisible();
     await page.getByRole("button", { name: "跳过互动" }).click();
 
-    await page.getByRole("button", { name: /打开场景 4/ }).click();
-    await expect(page.getByText("QUIZ · SCENE 04")).toBeVisible();
-    await page.getByRole("button", { name: "手动调整题目" }).click();
-    await expect(page.getByRole("heading", { name: "手动调整题目" })).toBeVisible();
+    // 教师在制作页调题，学生在课堂统一交卷。
+    await page.goto(`/generation/${courseId}`);
+    await page.getByRole("button",{name:"预览与调题"}).click();
     await page.getByLabel("题干").first().fill("人工修改：哪项最符合课程的核心内容？");
-    await page.getByRole("checkbox", { name: /确认清理本场旧作答记录/ }).check();
-    await page.getByRole("button", { name: "保存题目" }).click();
-    await expect(page.getByTestId("slide-canvas")).toBeVisible();
+    await page.getByRole("checkbox",{name:/确认更新/}).check();
+    await page.getByRole("button",{name:"保存题目"}).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await enterClassroom.click();
     await page.getByRole("button", { name: /打开场景 4/ }).click();
+    await page.getByRole("button",{name:"开始测验"}).click();
     await expect(page.getByText("人工修改：哪项最符合课程的核心内容？")).toBeVisible();
-    await expect(page.getByRole("radio").first()).toBeEnabled();
+    await page.screenshot({path:"output/playwright/stage45-final.png"});
+    await page.setViewportSize({width:390,height:844});
+    await expect(page.getByRole("radio").first()).toBeInViewport();
+    await page.screenshot({path:"output/playwright/stage45-mobile.png"});
+    await page.setViewportSize({width:1280,height:720});
     await page.getByRole("radio").first().check();
-    await page.getByRole("button", { name: "提交答案" }).first().click();
+    await page.getByRole("button",{name:"下一题",exact:true}).click();
+    await page.getByRole("checkbox").first().check();
+    await page.getByRole("button",{name:"检查答卷"}).click();
+    await page.getByRole("button",{name:/确认交卷/}).click();
+    await expect(page.getByText("答对 1 / 4")).toBeVisible();
+    await page.getByRole("link",{name:"巩固错题考点"}).click();
+    await expect(page.getByRole("button",{name:"生成 6 道练习题"})).toBeEnabled();
+    await page.screenshot({path:"output/playwright/stage45-practice.png"});
+    await page.getByRole("button",{name:"生成 6 道练习题"}).click();
+    await page.getByRole("button",{name:"给我提示"}).click();
+    await page.getByRole("radio").first().check();
+    await page.getByRole("button",{name:"提交本题"}).click();
     await expect(page.getByText("回答正确")).toBeVisible();
-    await page.getByRole("checkbox").nth(0).check();
-    await page.getByRole("checkbox").nth(1).check();
-    await page.getByRole("button", { name: "提交答案" }).click();
-    await expect(page.getByText("回答正确")).toHaveCount(2);
-    await expect(page.getByText("本场景完成", { exact: true }).first()).toBeVisible();
-
     await page.reload();
+    await page.getByRole("button",{name:"继续练习",exact:true}).click();
+    await expect(page.getByText("第 2 / 6 题")).toBeVisible();
+    for(let i=2;i<=6;i++){
+      await page.locator(".quiz-option input").first().check();
+      await page.getByRole("button",{name:"提交本题"}).click();
+      if(i<6)await page.getByRole("button",{name:"下一题",exact:true}).click();
+    }
+    await expect(page.getByText("本轮小结")).toBeVisible();
+    await page.screenshot({path:"output/playwright/stage45-result.png"});
+    await page.goto(`/classroom/${courseId}`);
     await expect(page.getByText(/REV\.12 · MOCK/)).toBeVisible();
     await expect(page.getByTestId("slide-canvas")).toBeVisible();
     await expect(page.getByTestId("slide-canvas").locator('[data-text-type="title"]')).toContainText(topic);

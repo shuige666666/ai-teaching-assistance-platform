@@ -1,3 +1,4 @@
+import {learnerCourse} from "@/lib/domain/learner-course";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getCourseFolderRepository, getCourseRepository, getGenerationRunTracker } from "@/lib/repository";
@@ -15,7 +16,7 @@ export async function GET(_request: Request, context: RouteContext) {
     const { courseId } = await context.params;
     const course = await getCourseRepository().get(courseId);
     if (!course) return NextResponse.json(createApiError("COURSE_NOT_FOUND", "课程不存在或已经被删除", false), { status: 404 });
-    return NextResponse.json({ course });
+    return NextResponse.json({ course: learnerCourse(course) });
   } catch (error) {
     const mapped = mapRepositoryError(error);
     return NextResponse.json(mapped.body, { status: mapped.status });

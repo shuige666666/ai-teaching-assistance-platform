@@ -37,7 +37,7 @@ describe("SceneGenerationService", () => {
     expect(course.sceneProgress.every((item) => item.status === "ready" && item.attempts === 1)).toBe(true);
   });
 
-  it("中间场景失败时保留首场并继续末场，重试后替换为完整课程", async () => {
+  it("中间失败可继续教学页，补齐后才能生成末测", async () => {
     const repository = new InMemoryCourseRepository();
     let course = await createOutlineReady(repository);
     course = await new SceneGenerationService(repository, new MockAIAdapter()).generate(course.id, course.outlines[0].id, course.revision, "scene-first");
@@ -53,11 +53,11 @@ describe("SceneGenerationService", () => {
     expect(course.status).toBe("partial_failed");
     expect(course.scenes).toHaveLength(2);
 
-    course = await new SceneGenerationService(repository, new MockAIAdapter()).generate(course.id, course.outlines[3].id, course.revision, "scene-last");
-    expect(course.status).toBe("partial_failed");
-    expect(course.scenes).toHaveLength(3);
-
-    course = await new SceneGenerationService(repository, new MockAIAdapter()).generate(course.id, failedOutlineId, course.revision, "scene-retry");
+    const service = new SceneGenerationService(repository,new MockAIAdapter());
+    await expect(service.generate(course.id,course.outlines[3].id,course.revision,"blocked")).rejects.toMatchObject({code:"INVALID_COURSE_STATE"});
+    course = await service.generate(course.id,failedOutlineId,course.revision,"scene-retry");
+    course = await service.generate(course.id,course.outlines[3].id,course.revision,"scene-last");
+    expect(course.scenes[3].content).toMatchObject({type:"quiz",questions:expect.any(Array)});
     expect(course).toMatchObject({ status: "ready", revision: 12 });
     expect(course.scenes).toHaveLength(4);
     expect(course.sceneProgress.find((item) => item.outlineId === failedOutlineId)?.attempts).toBe(2);

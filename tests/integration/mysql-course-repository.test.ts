@@ -1,3 +1,7 @@
+import {runAction} from "@/lib/application/quiz-session-service";
+import {readSheets} from "@/lib/repository/quiz-sessions";
+import {studentSheet} from "@/lib/domain/quiz-session";
+import {toEditableQuizQuestions} from "@/lib/domain/quiz-question-builder";
 import mysql, { type RowDataPacket } from "mysql2/promise";
 import { afterAll, describe, expect, it } from "vitest";
 import { getDatabasePool } from "@/lib/db/pool";
@@ -29,6 +33,41 @@ describe("MySQLCourseRepository integration", () => {
   afterAll(async () => {
     await Promise.all(cleanupIds.map((id) => pool.execute("DELETE FROM courses WHERE id = ?", [id])));
     await pool.end();
+  });
+
+  it("整卷原子交卷、隔离访客、撤回错题时保留其他版本的评分",async()=>{
+    const repo=new MySQLCourseRepository(pool);
+    const draft=await repo.create(createCourseDraft("版本回归",4));
+    cleanupIds.push(draft.id);
+    const ai=new MockAIAdapter();
+    let c=await new OutlineGenerationService(repo,ai).generate(draft.id,0,"outline");
+    for(const o of c.outlines)c=await new SceneGenerationService(repo,ai).generate(c.id,o.id,c.revision,"scene");
+    const owner=crypto.randomUUID();
+    const signal=new AbortController().signal;
+    const start={kind:"start" as const,mode:"final" as const,requestId:crypto.randomUUID(),count:6,points:[],single:false};
+    const sheet=await runAction(owner,c.id,start,signal);
+    expect((await runAction(owner,c.id,start,signal)).id).toBe(sheet.id);
+    expect(await readSheets(crypto.randomUUID(),c.id)).toHaveLength(0);
+    const answers=Object.fromEntries(sheet.questions.map(q=>[q.id,q.correctOptionIds]));
+    const submit={kind:"save" as const,id:sheet.id,version:0,index:0,answers,submit:true,marked:[]};
+    await runAction(owner,c.id,submit,signal);
+    expect((await runAction(owner,c.id,submit,signal)).finished).toBe(true);
+    const [rows]=await pool.execute<RowDataPacket[]>("SELECT * FROM quiz_attempts WHERE session_id=?",[sheet.id]);
+    expect(rows).toHaveLength(4);
+    expect(new Set(rows.map(r=>r.submission_group)).size).toBe(1);
+    const scene=c.scenes.at(-1)!;
+    if(scene.type!=="quiz")throw Error();
+    const questions=toEditableQuizQuestions(scene.content);
+    questions[0].correctOptionIndexes=[1];
+    const revised=await new QuizEditingService(repo).edit(c.id,scene.outlineId,{
+      expectedRevision:c.revision,questions,confirmQuizAttemptDeletion:true,withdrawQuestionIds:[sheet.questions[0].id]
+    });
+    const current=revised.scenes.at(-1)!;
+    if(current.type!=="quiz")throw Error();
+    expect(current.content.questions[1].id).toBe(sheet.questions[1].id);
+    const past=studentSheet((await readSheets(owner,c.id))[0]);
+    expect(past.withdrawn).toEqual([sheet.questions[0].id]);
+    expect(Object.values(past.results)).toEqual([true,true,true]);
   });
 
   it("新仓储实例可以读取此前实例创建的课程", async () => {
@@ -88,7 +127,7 @@ describe("MySQLCourseRepository integration", () => {
     const recovered = await new MySQLCourseRepository(pool).get(draft.id);
     expect(course).toMatchObject({ status: "ready", revision: 10 });
     expect(recovered?.scenes.map((scene) => scene.type)).toEqual(["slide", "slide", "slide", "quiz"]);
-    expect(recovered?.scenes.map((scene) => scene.generation.promptVersion)).toEqual([SLIDE_PROMPT_VERSION, SLIDE_PROMPT_VERSION, SLIDE_PROMPT_VERSION, "scene-quiz.v2"]);
+    expect(recovered?.scenes.map((scene) => scene.generation.promptVersion)).toEqual([SLIDE_PROMPT_VERSION, SLIDE_PROMPT_VERSION, SLIDE_PROMPT_VERSION, "scene-quiz.v3"]);
   });
 
   it("互动 HTML、fallback 和生成元数据可从 MySQL 完整恢复", async () => {

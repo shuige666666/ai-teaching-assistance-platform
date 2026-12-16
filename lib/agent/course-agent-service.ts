@@ -343,7 +343,7 @@ export class CourseAgentService {
       const saved = await new SceneGenerationService(this.courses, this.generationAdapter, this.sceneTimeoutMs).revise(courseId, payload.outlineId, payload.baseRevision, run.id, { instruction: payload.instruction, confirmQuizAttemptDeletion: true, requestSignal: controller.signal });
       const replacement = saved.scenes.find((item) => item.outlineId === payload.outlineId);
       if (!replacement) throw new AgentApplicationError("TOOL_EXECUTION_FAILED", "测验重生成已保存，但没有找到替换页面");
-      const result = { mode: "regenerate", oldSceneId: payload.sceneId, newSceneId: replacement.id, outlineId: payload.outlineId, beforeRevision: payload.baseRevision, afterRevision: saved.revision, contentChanged: true, message: "测验题目与 actions 已整页替换，旧作答已清理" };
+      const result = { mode: "regenerate", oldSceneId: payload.sceneId, newSceneId: replacement.id, outlineId: payload.outlineId, beforeRevision: payload.baseRevision, afterRevision: saved.revision, contentChanged: true, message: saved.schemaVersion===6?"已更新测验，历史答卷保留":"测验题目与 actions 已整页替换，旧作答已清理" };
       Object.assign(block, { status: "completed", result, durationMs: this.now() - started });
       metrics.toolCompleted = 1;
       await this.sessions.resolveConfirmation(confirmation.id, "completed", result);

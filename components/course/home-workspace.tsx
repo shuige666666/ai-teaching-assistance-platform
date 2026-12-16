@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowRight, BookOpen, Check, ChevronDown, CircleAlert, Clock, DatabaseZap, Ellipsis, Folder, FolderInput, FolderOpen,
+  ArrowRight, BookOpen, Check, ChevronDown, CircleAlert, DatabaseZap, Ellipsis, Folder, FolderInput, FolderOpen,
   FolderPlus, Inbox, Info, ListTree, PenLine, Pencil, Plus, Presentation, RefreshCw, Search, SearchX, SlidersHorizontal,
   Sparkles, Trash2, WandSparkles, X,
 } from "lucide-react";
@@ -434,6 +434,7 @@ export function HomeWorkspace({
                   </div>
                 </div>
               </div>
+              <small>共 {sceneCount} 个场景，含最后一组课程测验</small>
               <details className="disclosure">
                 <summary>
                   <SlidersHorizontal aria-hidden="true" />
@@ -726,6 +727,7 @@ export function HomeWorkspace({
                         <span className="course-card__cta">{course.status === "ready" ? "进入课堂" : "继续制作"}<ArrowRight aria-hidden="true" /></span>
                       </div>
                     </Link>
+                    {course.status==="ready"&&<Link href={`/practice/${course.id}`} className="practice-link" aria-label={`去练习：${course.title}`}>去练习 →</Link>}
                     <div className="course-card-actions">
                       <button
                         className="icon-btn"

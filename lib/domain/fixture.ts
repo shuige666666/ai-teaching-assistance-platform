@@ -68,7 +68,7 @@ export function createFixtureCourse(topic: string, requestedSceneCount: number):
   const courseId = randomUUID();
   const provisional = createProvisionalCourseBrief(normalizedTopic);
   return CourseSchema.parse({
-    schemaVersion: CURRENT_SCHEMA_VERSION, id: courseId, topic: normalizedTopic, title: `${normalizedTopic}：从概念到实践`, requestedSceneCount: parsedCount,
+    schemaVersion: 5, id: courseId, topic: normalizedTopic, title: `${normalizedTopic}：从概念到实践`, requestedSceneCount: parsedCount,
     brief: provisional.brief,
     briefResolution: { ...provisional.resolution, status: "resolved", resolvedAt: new Date(now).toISOString() },
     status: "outline_ready", revision: 0, outlines, scenes: [],

@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import "katex/dist/katex.min.css";
 import "./globals.css";
+import "./assessment.css";
 
 export const metadata: Metadata = {
   title: "课序 · AI 教学辅助平台",

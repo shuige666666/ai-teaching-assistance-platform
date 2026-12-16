@@ -228,11 +228,16 @@ export class CoursePatchService {
       const rawScene = SceneSchema.parse({ ...candidate, updatedAt: Math.max(this.now(), original.updatedAt) });
       if (rawScene.type !== "quiz") throw new AgentApplicationError("INVALID_ARGUMENT", "页面类型不能修改");
       quizQuestionsChanged = JSON.stringify(quizComparable(original)) !== JSON.stringify(quizComparable(rawScene));
-      if (quizQuestionsChanged) (candidate.content as { questions: unknown[] }).questions = buildQuizQuestions(quizComparable(rawScene));
+      if (quizQuestionsChanged) (candidate.content as { questions: unknown[] }).questions = buildQuizQuestions(quizComparable(rawScene),original.content);
     }
 
     const candidateScene = SceneSchema.parse({ ...candidate, id: original.id, courseId: original.courseId, outlineId: original.outlineId, type: original.type, createdAt: original.createdAt, updatedAt: Math.max(this.now(), original.updatedAt) });
-    candidateScene.summary = refreshPatchedSceneSummary(original, candidateScene);
+    if(current.schemaVersion===6 && candidateScene.type==="quiz" && original.type==="quiz"){
+      // 末测讲稿只提供操作提示，不能随题目补丁写入正确答案。
+      candidateScene.actions=original.actions;
+      candidateScene.summary=original.summary;
+      if(!quizQuestionsChanged)candidateScene.content=original.content;
+    }else candidateScene.summary = refreshPatchedSceneSummary(original, candidateScene);
     if (candidateScene.summary !== original.summary) changedPaths.push("/summary");
     const candidateCourse = CourseSchema.parse({ ...current, scenes: current.scenes.map((scene) => scene.id === original.id ? candidateScene : scene), updatedAt: Math.max(this.now(), current.updatedAt) });
     void candidateCourse;
@@ -254,7 +259,7 @@ export class CoursePatchService {
       prepared.candidateScene.type !== existing.type
     ) throw new AgentApplicationError("INVALID_ARGUMENT", "冻结候选页的服务端身份与当前页面不一致");
     const candidate = CourseSchema.parse({ ...current, scenes: current.scenes.map((scene) => scene.id === prepared.sceneId ? prepared.candidateScene : scene), updatedAt: Math.max(this.now(), current.updatedAt) });
-    const saved = await this.repository.save(candidate, current.revision, prepared.quizQuestionsChanged ? { clearQuizAttemptsForSceneId: existing.id } : undefined);
+    const saved = await this.repository.save(candidate, current.revision, current.schemaVersion===5 && prepared.quizQuestionsChanged ? { clearQuizAttemptsForSceneId: existing.id } : undefined);
     return { beforeRevision: current.revision, afterRevision: saved.revision, affectedSceneIds: [prepared.sceneId], changedPaths: prepared.changedPaths, warnings: prepared.warnings, changeSummary: prepared.summary };
   }
 }

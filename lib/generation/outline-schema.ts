@@ -1,3 +1,4 @@
+import { coursePoints, makePlan } from "@/lib/domain/assessment";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { DetectedCourseBriefSchema } from "@/lib/domain/course-brief";
@@ -10,7 +11,7 @@ const ModelWarningSchema = BriefResolutionWarningSchema.refine(
 );
 
 const nullAsUndefined = (value: unknown) => value === null ? undefined : value;
-const OutlineItemModelSchema = SceneOutlineSchema.omit({ id: true }).strip().extend({
+const OutlineItemModelSchema = SceneOutlineSchema.omit({ id: true, assessmentPlan: true }).strip().extend({
   misconceptions: z.preprocess(nullAsUndefined, SceneOutlineSchema.shape.misconceptions),
   assessmentFocus: z.preprocess(nullAsUndefined, SceneOutlineSchema.shape.assessmentFocus),
   estimatedMinutes: z.preprocess(nullAsUndefined, SceneOutlineSchema.shape.estimatedMinutes),
@@ -57,6 +58,7 @@ export function validateAndNormalizeOutline(
   value: unknown,
   requestedSceneCount: number,
   interactionMode: "off" | "auto" | "required" = "off",
+  legacy = false,
 ): OutlineModelOutput {
   // 先校验模型输出的字段、类型和单项取值范围。
   const parsed = OutlineModelOutputSchema.safeParse(value);
@@ -86,6 +88,8 @@ export function validateAndNormalizeOutline(
   const issues: OutlineIssue[] = [];
   if (normalized.outlines.length !== requestedSceneCount) issues.push({ path: "outlines", message: `大纲数量必须恰好为 ${requestedSceneCount}` });
   const quizCount = normalized.outlines.filter((item) => item.type === "quiz").length;
+  if (!legacy && (quizCount !== 1 || normalized.outlines.at(-1)?.type !== "quiz" || normalized.outlines.at(-1)?.role !== "assessment"))
+    issues.push({path:"outlines",message:"只在课程最后安排一组 quiz，role 必须为 assessment"});
   if (quizCount < 1 || quizCount > 2) issues.push({ path: "outlines", message: "课程必须包含 1～2 个测验场景" });
   if (normalized.outlines[0]?.type === "quiz") issues.push({ path: "outlines.0.type", message: "第一场景不能是测验" });
   const interactiveCount = normalized.outlines.filter((item) => item.type === "interactive").length;
@@ -115,7 +119,10 @@ export function validateAndNormalizeOutline(
 
 /** 为已通过模型边界校验的大纲补齐领域 ID，模型不能控制实体标识。 */
 export function assembleSceneOutlines(output: OutlineModelOutput): SceneOutline[] {
-  return output.outlines.map((outline) => SceneOutlineSchema.parse({ ...outline, id: randomUUID() }));
+  const rows = output.outlines.map((outline) => SceneOutlineSchema.parse({ ...outline, id: randomUUID() }));
+  const last = rows.at(-1);
+  if (last?.type === "quiz") last.assessmentPlan = makePlan(coursePoints(rows));
+  return rows;
 }
 
 /** 来源 ID 必须属于实际送入模型的原文，材料课程的每页都要明确规划依据。 */
@@ -130,7 +137,7 @@ export function validateOutlineSources(outlines: Array<{ sourceBlockIds?: string
 }
 
 /** 复用模型语义门校验人工编辑，同时保留已有 ID、角色、类型与结构顺序。 */
-export function validateEditedOutline(courseTitle: string, outlines: SceneOutline[], requestedSceneCount: number, interactionMode: "off" | "auto" | "required") {
+export function validateEditedOutline(courseTitle: string, outlines: SceneOutline[], requestedSceneCount: number, interactionMode: "off" | "auto" | "required", legacy = false) {
   // 人工编辑也复用模型生成阶段的规则，避免两套大纲约束出现差异。
   const normalized = validateAndNormalizeOutline({
     courseTitle,
@@ -138,9 +145,9 @@ export function validateEditedOutline(courseTitle: string, outlines: SceneOutlin
       void id;
       return outline;
     }),
-  }, requestedSceneCount, interactionMode);
+  }, requestedSceneCount, interactionMode, legacy);
   return {
     courseTitle: normalized.courseTitle,
-    outlines: normalized.outlines.map((outline, index) => SceneOutlineSchema.parse({ ...outline, id: outlines[index].id })),
+    outlines: normalized.outlines.map((outline, index) => SceneOutlineSchema.parse({ ...outline, id: outlines[index].id, assessmentPlan: outlines[index].assessmentPlan })),
   };
 }

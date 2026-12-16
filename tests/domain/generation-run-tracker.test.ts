@@ -66,12 +66,12 @@ describe("GenerationRunTracker", () => {
     ).generate(course.id, failedId, course.revision, "scene-failed")).rejects.toMatchObject({ code: "INVALID_MODEL_OUTPUT" });
     course = (await setup.courses.get(course.id))!;
     course = await setup.scenes.generate(course.id, course.outlines[2].id, course.revision, "scene-third");
+    course = await setup.scenes.generate(course.id, failedId, course.revision, "scene-retry");
     course = await setup.scenes.generate(course.id, course.outlines[3].id, course.revision, "scene-fourth");
 
     const initial = (await setup.runs.listForUsage()).find((run) => run.runType === "course_generation")!;
     expect(initial).toMatchObject({ status: "partial_failed", succeededSceneCount: 3, failedSceneCount: 1, repairCount: 1, repairSucceededCount: 0 });
 
-    course = await setup.scenes.generate(course.id, failedId, course.revision, "scene-retry");
     const runs = await setup.runs.listForUsage();
     expect(course.status).toBe("ready");
     expect(runs.find((run) => run.id === initial.id)?.status).toBe("partial_failed");

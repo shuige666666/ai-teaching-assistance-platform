@@ -22,6 +22,8 @@ export class QuizAttemptService {
     const parsedInput = QuizAttemptInputSchema.parse(input);
     const course = await this.courses.get(courseId);
     if (!course) throw new QuizAttemptRequestError("COURSE_NOT_FOUND");
+    // 新课必须走答卷接口，禁止逐题探测整卷答案。
+    if(course.schemaVersion===6) throw new QuizAttemptRequestError("QUIZ_NOT_FOUND");
     const scene = course.scenes.find((item) => item.id === parsedInput.sceneId);
     if (!scene || scene.type !== "quiz") throw new QuizAttemptRequestError("QUIZ_NOT_FOUND");
     const question = scene.content.questions.find((item) => item.id === parsedInput.questionId);

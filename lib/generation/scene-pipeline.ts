@@ -1,3 +1,6 @@
+import { randomUUID } from "node:crypto";
+import { planTasks } from "@/lib/domain/assessment";
+import { generateQuestions } from "./question-batch";
 import type { AIAdapter, GenerateTextInput, GenerateTextResult } from "@/lib/ai/contracts";
 import { AIAdapterError, type AIErrorCode } from "@/lib/ai/contracts";
 import type { Course, GenerationMetadata, Scene, SceneOutline } from "@/lib/domain/schemas";
@@ -71,7 +74,8 @@ export async function generateScene(
       ? { version: QUIZ_PROMPT_VERSION, system: QUIZ_SYSTEM_PROMPT, user: buildQuizUserPrompt(input.course, input.outline, previousSummary), maxOutputTokens: QUIZ_MAX_OUTPUT_TOKENS }
       : buildInteractivePrompt(input.course, input.outline, previousSummary);
   const materialRules = input.materialContext?.length ? `\n${MATERIAL_GENERATION_RULES}` : "";
-  const promptVersion = promptSpec.version + (materialRules ? "+materials.v1" : "");
+  const finalPlan = input.course.schemaVersion === 6 && input.outline.type === "quiz" ? input.outline.assessmentPlan : undefined;
+  const promptVersion = (finalPlan ? "scene-quiz.v3" : promptSpec.version) + (materialRules ? "+materials.v1" : "");
   const systemPrompt = promptSpec.system + materialRules;
 
   function attemptOptions(options: ErrorOptions = {}) {
@@ -117,7 +121,7 @@ export async function generateScene(
           ...call,
           requestId: input.requestId,
           signal: input.signal,
-          maxOutputTokens: promptSpec.maxOutputTokens,
+          maxOutputTokens: finalPlan ? 6000 : promptSpec.maxOutputTokens,
           outputFormat: input.outline.type === "interactive" ? "text" : "json",
           disableThinking: true,
         });
@@ -145,6 +149,28 @@ export async function generateScene(
       }
     }
     throw new SceneGenerationError("GENERATION_BUDGET_EXHAUSTED", "本次场景调用已达到预算上限", true, upstreamCalls, undefined, attemptOptions({ cause: lastError }));
+  }
+
+  // 新版整卷与独立练习共用出题及盲解逻辑，讲稿只说明操作。
+  if (finalPlan) {
+    try {
+      const questions = await generateQuestions(input.course,planTasks(finalPlan),(systemPrompt,userPrompt,repair)=>{
+        repairAttempted ||= repair;
+        return callAI({stage: repair?"repair":"scene",systemPrompt,userPrompt});
+      },{materials:input.materialContext,instruction:input.regeneration});
+      const now=Date.now(), last=successfulResults.at(-1)!;
+      return {
+        id:randomUUID(),courseId:input.course.id,outlineId:input.outline.id,order:input.outline.order,
+        title:input.outline.title,type:"quiz",content:{type:"quiz",questions},createdAt:now,updatedAt:now,
+        summary:`课程测验，共 ${questions.length} 题`,
+        sourceBlockIds:input.materialContext?.map(b=>b.id),
+        actions:[{id:randomUUID(),type:"speech",text:`共 ${questions.length} 道题，交卷前可修改答案，交卷后查看解析。`},{id:randomUUID(),type:"pause",reason:"learner"}],
+        generation:{provider:last.provider,model:last.model,promptVersion,requestId:input.requestId,durationMs:now-startedAt,generatedAt:now,upstreamCalls,repaired:repairAttempted,usage:mergeUsage(successfulResults)},
+      };
+    } catch(error) {
+      if(error instanceof SceneGenerationError) throw error;
+      throw new SceneGenerationError("INVALID_MODEL_OUTPUT","末测题目复核失败，请重试",true,upstreamCalls,undefined,attemptOptions({cause:error}));
+    }
   }
 
   // 5. 第一次调用模型，得到本场的内容文本。

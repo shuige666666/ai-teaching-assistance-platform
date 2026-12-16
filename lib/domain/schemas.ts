@@ -1,9 +1,10 @@
+import { AssessmentPlanSchema, TaskSchema } from "./assessment";
 import { z } from "zod";
 import { CanvasSlideContentSchema } from "./slide-schemas";
 import { WidgetTypeSchema } from "@/lib/interactive/widget-types";
 import { MAX_SCENE_SOURCE_BLOCKS } from "@/lib/materials/types";
 
-export const CURRENT_SCHEMA_VERSION = 5 as const;
+export const CURRENT_SCHEMA_VERSION = 6 as const;
 
 export const CourseBriefSchema = z.object({
   audience: z.string().trim().min(1).max(120),
@@ -87,6 +88,7 @@ export const SceneOutlineSchema = z.object({
   teachingObjective: z.string().trim().min(1).max(300),
   keyPoints: z.array(z.string().trim().min(1).max(160)).min(2).max(5),
   misconceptions: z.array(z.string().trim().min(1).max(160)).max(3).optional(),
+  assessmentPlan: AssessmentPlanSchema.optional(),
   assessmentFocus: z.string().trim().min(1).max(300).optional(),
   order: z.number().int().positive(),
   estimatedMinutes: z.number().int().min(1).max(20).optional(),
@@ -102,6 +104,8 @@ export const QuizQuestionSchema = z
     type: z.enum(["single_choice", "multiple_choice"]),
     prompt: z.string().trim().min(1).max(300),
     options: z.array(QuizOptionSchema).min(2).max(4),
+    itemId: z.string().optional(),
+    task: TaskSchema.optional(),
     correctOptionIds: z.array(z.string().min(1)).min(1).max(4),
     explanation: z.string().trim().min(1).max(500),
   }).strict()
@@ -120,7 +124,7 @@ export const QuizQuestionSchema = z
   });
 export const QuizContentSchema = z.object({
   type: z.literal("quiz"),
-  questions: z.array(QuizQuestionSchema).min(1).max(3),
+  questions: z.array(QuizQuestionSchema).min(1).max(5),
 }).strict();
 
 export const InteractiveFallbackSchema = z.object({
@@ -193,7 +197,7 @@ export const SceneProgressSchema = z.object({
 
 export const CourseSchema = z
   .object({
-    schemaVersion: z.literal(CURRENT_SCHEMA_VERSION),
+    schemaVersion: z.union([z.literal(5), z.literal(CURRENT_SCHEMA_VERSION)]),
     id: z.string().min(1),
     topic: z.string().trim().min(2).max(500),
     title: z.string().trim().min(1).max(120),
@@ -248,6 +252,13 @@ export const CourseSchema = z
       const quizCount = course.outlines.filter((outline) => outline.type === "quiz").length;
       if (quizCount < 1 || quizCount > 2 || course.outlines[0]?.type === "quiz")
         context.addIssue({ code: "custom", message: "课程必须包含 1～2 个且非首场景的测验" });
+      // 旧课沿用原页序。新课只允许最后一个场景承载整卷。
+      if (course.schemaVersion === 6) {
+        const last = course.outlines.at(-1);
+        if (quizCount !== 1 || last?.type !== "quiz" || last.role !== "assessment" || !last.assessmentPlan) {
+          context.addIssue({code:"custom",message:"最后一页必须是唯一的课程测验，且已经分配考点"});
+        }
+      }
       const interactiveCount = course.outlines.filter((outline) => outline.type === "interactive").length;
       const maxInteractive = course.requestedSceneCount === 4 ? 1 : course.requestedSceneCount <= 6 ? 2 : 3;
       if (course.brief.interactionMode === "off" && interactiveCount !== 0)
@@ -336,6 +347,14 @@ export const CourseSchema = z
             context.addIssue({ code: "custom", message: "代码元素内的行 ID 必须唯一" });
         }
       } else if (scene.type === "quiz") {
+        const plan = course.outlines.at(-1)?.assessmentPlan;
+        const questions = scene.content.questions;
+        if (course.schemaVersion === 6 && (!plan || questions.length !== plan.slots.length ||
+          questions.some((q,i) => q.task?.point.id !== plan.slots[i]) ||
+          new Set(questions.map(q=>q.prompt.trim())).size !== questions.length)) {
+          context.addIssue({code:"custom",message:"末测题数、考点须与计划一致且题干不能重复"});
+        }
+        if (course.schemaVersion === 5 && questions.length > 3) context.addIssue({code:"custom",message:"旧课每场最多三题"});
         const questionIds = scene.content.questions.map((question) => question.id);
         if (new Set(questionIds).size !== questionIds.length)
           context.addIssue({ code: "custom", message: "测验 Question ID 必须唯一" });
