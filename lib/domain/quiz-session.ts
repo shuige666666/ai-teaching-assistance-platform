@@ -1,16 +1,32 @@
 import { z } from "zod";
+import { PracticeScopeSchema, type KcSnapshot, type PracticeScope, type QuestionTask } from "./assessment";
 import type { QuizContent } from "./schemas";
-import type { QuestionTask } from "./assessment";
 
 export type Question = QuizContent["questions"][number];
+export type SheetUsage = {
+  calls: number;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  tokens: number | null;
+  ms: number;
+  model: string;
+  repairs: number;
+  promptVersion: string;
+};
+
 export type Sheet = {
   id: string;
   courseId: string;
   sceneId?: string;
   revision: number;
   version: number;
+  createdAt: number;
   updatedAt: number;
+  submittedAt?: number;
   mode: "final" | "practice";
+  scope: PracticeScope;
+  kcSnapshot: KcSnapshot[];
+  mapVersion: string;
   tasks: QuestionTask[];
   single: boolean;
   questions: Question[];
@@ -21,8 +37,11 @@ export type Sheet = {
   index: number;
   finished: boolean;
   generatingUntil?: number;
+  requestedCount?: number;
+  adjustedNote?: string;
+  retryCount?: number;
   withdrawn?: string[];
-  usage?: { calls: number; tokens: number | null; ms: number; model: string; repairs: number; promptVersion: string };
+  usage?: SheetUsage;
 };
 
 const actionBase = z.object({ id: z.uuid(), version: z.number().int().nonnegative() });
@@ -32,18 +51,18 @@ export const SessionAction = z.discriminatedUnion("kind", [
     requestId: z.uuid(),
     mode: z.enum(["final", "practice"]),
     count: z.number().int().min(5).max(8).default(6),
-    points: z.array(z.string()).max(35).default([]),
+    scope: PracticeScopeSchema.default({ kind: "all" }),
     single: z.boolean().default(false),
-  }),
-  actionBase.extend({ kind: z.literal("generate") }),
-  actionBase.extend({ kind: z.literal("hint") }),
+  }).strict(),
+  actionBase.extend({ kind: z.literal("generate") }).strict(),
+  actionBase.extend({ kind: z.literal("hint") }).strict(),
   actionBase.extend({
     kind: z.literal("save"),
     index: z.number().int().min(0).max(7),
     marked: z.array(z.number().int().min(0).max(7)).max(8),
     answers: z.record(z.string(), z.array(z.string()).max(4)),
     submit: z.boolean(),
-  }),
+  }).strict(),
 ]);
 export type Action = z.output<typeof SessionAction>;
 export class SheetError extends Error {}
@@ -54,10 +73,15 @@ export function studentSheet(s: Sheet) {
     id: s.id,
     courseId: s.courseId,
     mode: s.mode,
+    scope: s.scope,
+    kcSnapshot: s.kcSnapshot,
+    mapVersion: s.mapVersion,
     index: s.index,
     count: s.tasks.length,
     finished: s.finished,
+    createdAt: s.createdAt,
     updatedAt: s.updatedAt,
+    submittedAt: s.submittedAt,
     version: s.version,
     marked: s.marked,
     hints: s.hints,
@@ -65,6 +89,8 @@ export function studentSheet(s: Sheet) {
     withdrawn: s.withdrawn ?? [],
     results: Object.fromEntries(Object.entries(s.results).filter(([id]) => !s.withdrawn?.includes(id))),
     generatingUntil: s.generatingUntil,
+    ...(s.requestedCount !== undefined ? { requestedCount: s.requestedCount } : {}),
+    ...(s.adjustedNote ? { adjustedNote: s.adjustedNote } : {}),
     questions: s.questions.map((q) => {
       const revealed = !s.withdrawn?.includes(q.id) && (s.finished || Object.hasOwn(s.results, q.id));
       return {
@@ -72,13 +98,14 @@ export function studentSheet(s: Sheet) {
         prompt: q.prompt,
         type: q.type,
         options: q.options,
-        hint: s.hints.includes(q.id) ? q.task?.hint : undefined,
+        hint: s.hints.includes(q.id) ? q.task.hint : undefined,
         feedback: revealed
           ? {
               correct: q.correctOptionIds,
               explanation: q.explanation,
-              reasons: q.task?.reasons,
-              point: q.task?.point,
+              reasons: q.task.reasons,
+              kc: q.task.kc,
+              point: q.task.point,
             }
           : undefined,
       };
@@ -93,8 +120,9 @@ export function grade(q: Question, selected: string[]) {
     (q.type === "single_choice" && selected.length > 1) ||
     new Set(selected).size !== selected.length ||
     selected.some((id) => !q.options.some((o) => o.id === id))
-  )
+  ) {
     throw new SheetError("所选答案不属于当前题目");
+  }
   return (
     selected.length === q.correctOptionIds.length && selected.every((id) => q.correctOptionIds.includes(id))
   );
@@ -109,6 +137,7 @@ export function updateSheet(s: Sheet, action: Extract<Action, { kind: "save" | "
   const current = s.questions[s.index];
   if (action.kind === "hint") {
     if (!practice) throw new SheetError("课程测验不提供提示");
+    if (!current?.task.hint) throw new SheetError("本题暂无提示");
     if (!s.hints.includes(current.id)) s.hints.push(current.id);
     return added;
   }
@@ -130,8 +159,11 @@ export function updateSheet(s: Sheet, action: Extract<Action, { kind: "save" | "
     added.push(q);
   }
   if (action.submit) {
-    if (practice && s.index < s.questions.length - 1) s.index++;
-    else s.finished = true;
+    if (practice && s.index < s.questions.length - 1) s.index += 1;
+    else {
+      s.finished = true;
+      s.submittedAt = Date.now();
+    }
   }
   return added;
 }

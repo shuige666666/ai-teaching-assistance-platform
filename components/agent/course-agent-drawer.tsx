@@ -119,13 +119,13 @@ function confirmationCopy(block: AgentToolBlock) {
   if (block.confirmationKind === "regenerate_quiz") return {
     title: "即将重新生成测验",
     summary,
-    detail: "新版测验保留历史答卷。旧课将清理这页已有的作答记录。",
+    detail: "确认后会更新本场测验题目，已有历史答卷将保留原题快照。",
     confirmLabel: "确认重新生成测验",
   };
   return {
     title: "即将修改测验题目",
     summary,
-    detail: "新版测验保留历史答卷。旧课将清理这页已有的作答记录。",
+    detail: "确认后会保存新的题目，已有历史答卷将保留原题快照。",
     confirmLabel: "确认修改测验",
   };
 }

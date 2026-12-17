@@ -2,12 +2,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import { BookOpenText, CircleAlert, FileSearch, X } from "lucide-react";
+import type { LearnerScene } from "@/lib/domain/learner-course";
 import type { Scene } from "@/lib/domain/schemas";
 import type { CourseMaterial } from "@/lib/materials/types";
 import { MaterialText } from "./course-materials-panel";
 
 /** 按本次生成真实使用的片段展示来源，原文由课程接口读取，页面切换后关闭面板。 */
-export function SceneMaterialSources({ scene }: { scene: Scene }) {
+export function SceneMaterialSources({ scene }: { scene: Scene | LearnerScene }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const request = useRef<AbortController | null>(null);
   const [materials, setMaterials] = useState<CourseMaterial[]>([]);

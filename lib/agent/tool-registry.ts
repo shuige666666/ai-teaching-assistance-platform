@@ -84,13 +84,13 @@ export class CourseAgentToolRegistry {
           offset: { type: "integer", minimum: 0 },
           schemaFor: { type: "string", enum: ["text", "chart", "table", "code", "shape", "line", "actions"] },
         }) } },
-        execute: async (courseId, raw) => ({ kind: "completed", result: await query.readStage(courseId, ReadStageInput.parse(raw)) }),
+        execute: async (courseId, raw, context) => ({ kind: "completed", result: await query.readStage(courseId, ReadStageInput.parse(raw), context.mode) }),
       }],
       ["grep_stage", {
         label: "搜索课堂",
         access: "read",
         definition: { type: "function", function: { name: "grep_stage", description: "在所有页面的用户可见文本中搜索字面量关键词。", parameters: objectSchema({ query: { type: "string", minLength: 1, maxLength: 200 } }, ["query"]) } },
-        execute: async (courseId, raw) => ({ kind: "completed", result: await query.grepStage(courseId, GrepStageInput.parse(raw).query) }),
+        execute: async (courseId, raw, context) => ({ kind: "completed", result: await query.grepStage(courseId, GrepStageInput.parse(raw).query, context.mode) }),
       }],
       ["read_materials", {
         label: "查阅参考材料",
@@ -122,7 +122,7 @@ export class CourseAgentToolRegistry {
         }, ["sceneId", "expectedRevision", "intent", "operations"]) } },
         execute: async (courseId, raw) => {
           const prepared = await patch.prepareScenePatch(courseId, PatchStageInputSchema.parse(raw));
-          if (prepared.quizQuestionsChanged) return { kind: "confirmation", payload: { kind: "patch", ...prepared }, confirmationKind: "patch", execution: "short", summary: "修改测验需确认。新版保留历史答卷，旧版清理本场旧作答记录" };
+          if (prepared.quizQuestionsChanged) return { kind: "confirmation", payload: { kind: "patch", ...prepared }, confirmationKind: "patch", execution: "short", summary: "修改测验需确认，保存后历史答卷保留" };
           const result = await patch.commitPrepared(prepared);
           return { kind: "completed", result, courseUpdate: updateForScene(result, result.affectedSceneIds[0]) };
         },
@@ -137,6 +137,7 @@ export class CourseAgentToolRegistry {
         expectedRevision: { type: "integer", minimum: 0 },
         title: { type: "string", description: "rename 使用的新目录标题" },
         toPosition: { type: "integer", minimum: 1, description: "move 完成后的 1-based 页码" },
+        replacementOutlineId: { type: "string", description: "delete 时若目标页被考点引用，需指定替代的非测验教学页 outlineId" },
       }, ["operation", "sceneId", "expectedRevision"]) } },
       execute: async (courseId, raw) => {
         const input = EditDeckInputSchema.parse(raw);
@@ -148,7 +149,7 @@ export class CourseAgentToolRegistry {
           const result = await deck.move(courseId, input.expectedRevision, input.sceneId, input.toPosition);
           return { kind: "completed", result, courseUpdate: result.changed ? updateForScene(result, result.sceneId, false) : undefined };
         }
-        const prepared = await deck.prepareDelete(courseId, input.expectedRevision, input.sceneId);
+        const prepared = await deck.prepareDelete(courseId, input.expectedRevision, input.sceneId, input.replacementOutlineId);
         return { kind: "confirmation", payload: prepared, confirmationKind: "delete", execution: "short", summary: prepared.summary };
       },
     });
@@ -178,7 +179,7 @@ export class CourseAgentToolRegistry {
           if (!scene) throw new AgentApplicationError("NOT_FOUND", "目标页面不存在或不属于当前课程", 404);
           if (scene.type === "quiz") {
             const outline = course.outlines.find((item) => item.id === scene.outlineId);
-            const summary = `重新生成第 ${outline?.order ?? scene.order} 页《${scene.title}》测验，将更换题目，${course.schemaVersion===6?'保留历史答卷':'清理本页旧作答记录'}`;
+            const summary = `重新生成第 ${outline?.order ?? scene.order} 页《${scene.title}》测验，将更换题目并保留历史答卷`;
             return {
               kind: "confirmation", confirmationKind: "regenerate_quiz", execution: "long",
               payload: { kind: "regenerate_quiz", courseId, baseRevision: input.expectedRevision, sceneId: scene.id, outlineId: scene.outlineId, instruction: input.instruction, summary },

@@ -1,21 +1,44 @@
 import { useState } from "react";
+import { findQuizScene } from "@/lib/domain/assessment";
 import type { Course } from "@/lib/domain/schemas";
-import { QuizEditDialog } from "./quiz-edit-dialog";
+import { QuizEditDialog, type RetiredQuestionItem } from "./quiz-edit-dialog";
 
 /** 教师在制作页审核真实答案，学习端只接收裁剪后的题面。 */
-export function FinalEditor({ course }: { course: Course }) {
+export function FinalEditor({
+  course,
+  onSaved,
+}: {
+  course: Course;
+  onSaved?: (nextCourse: Course) => void;
+}) {
   const [open, setOpen] = useState(false);
-  const scene = course.scenes.at(-1);
-  if (course.schemaVersion !== 6 || scene?.type !== "quiz") return null;
+  const [retired, setRetired] = useState<RetiredQuestionItem[]>([]);
+  const scene = findQuizScene(course);
+  if (!scene) return null;
   const url = `/api/courses/${course.id}/scenes/${scene.outlineId}/quiz`;
+
+  async function openDialog() {
+    setOpen(true);
+    try {
+      const res = await fetch(url, { cache: "no-store" });
+      if (res.ok) {
+        const payload = (await res.json()) as { retired?: RetiredQuestionItem[] };
+        setRetired(payload.retired ?? []);
+      }
+    } catch {
+      // 历史旧题仅作补充撤回入口，读取失败不阻塞编辑当前题目。
+    }
+  }
+
   return (
     <>
-      <button className="btn btn--secondary" type="button" onClick={() => setOpen(true)}>
+      <button className="btn btn--secondary" type="button" onClick={() => void openDialog()}>
         预览与调题
       </button>
       {open && (
         <QuizEditDialog
           scene={scene}
+          retired={retired}
           sources={course.outlines.map(({ id, order, title }) => ({ id, order, title }))}
           onClose={() => setOpen(false)}
           onReplace={async (index) => {
@@ -35,14 +58,18 @@ export function FinalEditor({ course }: { course: Course }) {
                 questions,
                 withdrawQuestionIds,
                 expectedRevision: course.revision,
-                confirmQuizAttemptDeletion: true,
+                confirmQuizUpdate: true,
               }),
             });
-            if (!res.ok)
+            const payload = await res.json();
+            if (!res.ok) {
               throw new Error(
-                (await res.json()).error?.message ?? "请检查重复题目、课程版本或撤回题是否已修正",
+                payload.error?.message ?? "请检查重复题目、课程版本或撤回题是否已修正",
               );
-            window.location.reload();
+            }
+            setOpen(false);
+            if (onSaved && payload.data?.course) onSaved(payload.data.course);
+            else window.location.reload();
           }}
         />
       )}

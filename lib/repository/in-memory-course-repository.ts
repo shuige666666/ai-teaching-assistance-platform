@@ -8,6 +8,7 @@ function cloneCourse(course: Course): Course { return structuredClone(course); }
 export class InMemoryCourseRepository implements CourseRepository {
   private readonly courses = new Map<string, Course>();
   private readonly materials = new Map<string, CourseMaterial[]>();
+  private readonly withdrawals = new Map<string, Set<string>>();
 
   /** 保存新课程，并阻止相同 ID 静默覆盖已有聚合。 */
   async create(course: Course): Promise<Course> {
@@ -39,11 +40,24 @@ export class InMemoryCourseRepository implements CourseRepository {
     const materials = options.replaceMaterials === undefined ? undefined : validateCourseMaterials(course.id, options.replaceMaterials);
     this.courses.set(saved.id, cloneCourse(saved));
     if (materials) this.materials.set(saved.id, structuredClone(materials));
+    if (options.withdrawQuestionIds?.length) {
+      const set = this.withdrawals.get(course.id) ?? new Set<string>();
+      for (const questionId of options.withdrawQuestionIds) set.add(questionId);
+      this.withdrawals.set(course.id, set);
+    }
     return cloneCourse(saved);
+  }
+
+  listWithdrawals(courseId: string): Set<string> {
+    return new Set(this.withdrawals.get(courseId));
   }
 
   /** 材料正文与课程列表分离，读取时返回副本以免生成过程改写持久化内容。 */
   async listMaterials(courseId: string): Promise<CourseMaterial[]> { return structuredClone(this.materials.get(courseId) ?? []); }
 
-  async delete(id: string): Promise<void> { this.courses.delete(id); this.materials.delete(id); }
+  async delete(id: string): Promise<void> {
+    this.courses.delete(id);
+    this.materials.delete(id);
+    this.withdrawals.delete(id);
+  }
 }

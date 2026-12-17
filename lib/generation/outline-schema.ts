@@ -1,4 +1,11 @@
-import { coursePoints, makePlan } from "@/lib/domain/assessment";
+import {
+  AssessmentPlanSchema,
+  buildFallbackPlan,
+  isNoisePointName,
+  makePlanSlots,
+  type KnowledgeComponent,
+  type Point,
+} from "@/lib/domain/assessment";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { DetectedCourseBriefSchema } from "@/lib/domain/course-brief";
@@ -34,6 +41,17 @@ export const OutlineModelOutputSchema = z.object({
   outlines: z.array(OutlineItemModelSchema).min(4).max(8),
 }).strip();
 
+const ModelKcItemSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  description: z.preprocess(nullAsUndefined, z.string().trim().max(240).optional()),
+  points: z.array(z.unknown()).min(1),
+}).strip();
+
+const ModelKcPointSchema = z.object({
+  name: z.string().trim().min(1).max(160),
+  sourceOrder: z.number().int().positive(),
+}).strip();
+
 export type OutlineModelOutput = z.infer<typeof OutlineModelOutputSchema>;
 export type OutlineIssue = { path: string; message: string };
 export type OutlineValidationKind = "json" | "schema" | "semantic";
@@ -50,17 +68,18 @@ export class InvalidOutlineError extends Error {
 
 function normalizedKey(value: string): string { return value.trim().toLocaleLowerCase("zh-CN").replace(/\s+/g, " "); }
 
-/**
- * 校验并规范化模型返回的大纲，确保结构和课程级规则满足生成契约。
- * 同时整理大纲顺序、文本空白和重复关键点。
- */
-export function validateAndNormalizeOutline(
+export type ValidatedOutlineWithMeta = {
+  output: OutlineModelOutput;
+  originalOrders: number[];
+  rawKnowledgeComponents: unknown;
+};
+
+/** 校验并规范化模型返回的大纲，同时保留排序前页号和独立解析的知识点建议。 */
+export function validateAndNormalizeOutlineWithMeta(
   value: unknown,
   requestedSceneCount: number,
   interactionMode: "off" | "auto" | "required" = "off",
-  legacy = false,
-): OutlineModelOutput {
-  // 先校验模型输出的字段、类型和单项取值范围。
+): ValidatedOutlineWithMeta {
   const parsed = OutlineModelOutputSchema.safeParse(value);
   if (!parsed.success) {
     throw new InvalidOutlineError(
@@ -68,11 +87,14 @@ export function validateAndNormalizeOutline(
       { validationKind: "schema", cause: parsed.error },
     );
   }
-  // 统一顺序和文本格式，让后续课程级检查使用确定的结果。
+  const sortedWithMeta = parsed.data.outlines
+    .map((outline, idx) => ({ outline, idx, originalOrder: outline.order }))
+    .sort((a, b) => a.outline.order - b.outline.order || a.idx - b.idx);
+
   const normalized: OutlineModelOutput = {
     ...parsed.data,
     courseTitle: parsed.data.courseTitle.trim(),
-    outlines: [...parsed.data.outlines].sort((a, b) => a.order - b.order).map((outline, index) => ({
+    outlines: sortedWithMeta.map(({ outline }, index) => ({
       ...outline,
       ...(outline.sourceBlockIds ? { sourceBlockIds: [...new Set(outline.sourceBlockIds)] } : {}),
       title: outline.title.trim(),
@@ -84,13 +106,13 @@ export function validateAndNormalizeOutline(
       order: index + 1,
     })),
   };
-  // 检查场景数量、类型分布、顺序和课程级互动约束。
+
   const issues: OutlineIssue[] = [];
   if (normalized.outlines.length !== requestedSceneCount) issues.push({ path: "outlines", message: `大纲数量必须恰好为 ${requestedSceneCount}` });
   const quizCount = normalized.outlines.filter((item) => item.type === "quiz").length;
-  if (!legacy && (quizCount !== 1 || normalized.outlines.at(-1)?.type !== "quiz" || normalized.outlines.at(-1)?.role !== "assessment"))
-    issues.push({path:"outlines",message:"只在课程最后安排一组 quiz，role 必须为 assessment"});
-  if (quizCount < 1 || quizCount > 2) issues.push({ path: "outlines", message: "课程必须包含 1～2 个测验场景" });
+  if (quizCount !== 1 || normalized.outlines.at(-1)?.type !== "quiz" || normalized.outlines.at(-1)?.role !== "assessment") {
+    issues.push({ path: "outlines", message: "只在课程最后安排一组 quiz，role 必须为 assessment" });
+  }
   if (normalized.outlines[0]?.type === "quiz") issues.push({ path: "outlines.0.type", message: "第一场景不能是测验" });
   const interactiveCount = normalized.outlines.filter((item) => item.type === "interactive").length;
   const maxInteractive = requestedSceneCount === 4 ? 1 : requestedSceneCount <= 6 ? 2 : 3;
@@ -98,30 +120,123 @@ export function validateAndNormalizeOutline(
   if (interactionMode === "required" && (interactiveCount < 1 || interactiveCount > maxInteractive)) {
     issues.push({ path: "outlines", message: `当前场景数需要 1～${maxInteractive} 个 interactive` });
   }
+  if (interactionMode === "auto" && interactiveCount > maxInteractive) {
+    issues.push({ path: "outlines", message: `当前场景数最多包含 ${maxInteractive} 个 interactive` });
+  }
   if (normalized.outlines[0]?.type === "interactive") issues.push({ path: "outlines.0.type", message: "第一场景不能是互动场景" });
   if (normalized.outlines.filter((item) => item.type === "slide").length < 2) issues.push({ path: "outlines", message: "课程至少需要 2 个 slide" });
   const titleKeys = normalized.outlines.map((item) => normalizedKey(item.title));
   if (new Set(titleKeys).size !== titleKeys.length) issues.push({ path: "outlines.title", message: "大纲标题不能重复" });
   const objectives = normalized.outlines.map((item) => normalizedKey(item.teachingObjective));
   if (objectives.length > 1 && new Set(objectives).size === 1) issues.push({ path: "outlines.teachingObjective", message: "各场景教学目标不能全部相同" });
-  // 检查每个场景的角色、关键点和互动配置。
   normalized.outlines.forEach((item, index) => {
     if (item.keyPoints.length < 2) issues.push({ path: `outlines.${index}.keyPoints`, message: "关键点去重后至少保留 2 项" });
-    if (item.type === "quiz" && !["assessment", "practice"].includes(item.role)) issues.push({ path: `outlines.${index}.role`, message: "quiz 必须使用 assessment 或 practice 角色" });
+    if (item.type === "quiz" && item.role !== "assessment") issues.push({ path: `outlines.${index}.role`, message: "quiz 必须使用 assessment 角色" });
     if (item.type === "slide" && item.role === "assessment") issues.push({ path: `outlines.${index}.role`, message: "slide 不能使用 assessment 角色" });
     if (item.type === "interactive" && !item.widgetType) issues.push({ path: `outlines.${index}.widgetType`, message: "interactive 必须声明互动类型" });
     if (item.type !== "interactive" && (item.widgetType !== undefined || item.widgetOutline !== undefined)) issues.push({ path: `outlines.${index}.widgetType`, message: "非 interactive 场景不能声明互动配置" });
     if (item.type === "interactive" && normalized.outlines[index - 1]?.type === "interactive") issues.push({ path: `outlines.${index}.type`, message: "interactive 场景不能连续排列" });
   });
   if (issues.length > 0) throw new InvalidOutlineError(issues);
-  return normalized;
+
+  const rawKnowledgeComponents = value && typeof value === "object" ? (value as Record<string, unknown>).knowledgeComponents : undefined;
+  return {
+    output: normalized,
+    originalOrders: sortedWithMeta.map((item) => item.originalOrder),
+    rawKnowledgeComponents,
+  };
 }
 
-/** 为已通过模型边界校验的大纲补齐领域 ID，模型不能控制实体标识。 */
-export function assembleSceneOutlines(output: OutlineModelOutput): SceneOutline[] {
+/** 兼容直接调用大纲校验的场景。 */
+export function validateAndNormalizeOutline(
+  value: unknown,
+  requestedSceneCount: number,
+  interactionMode: "off" | "auto" | "required" = "off",
+): OutlineModelOutput {
+  return validateAndNormalizeOutlineWithMeta(value, requestedSceneCount, interactionMode).output;
+}
+
+/**
+ * 单独清洗并绑定模型建议的知识点分组：
+ * 重号/越界/指向测验页的条目丢弃；缺少有效分组时降级为按页 provisional 组，不丢弃整份大纲。
+ */
+export function buildAssessmentPlanFromModel(
+  outlines: readonly SceneOutline[],
+  rawKnowledgeComponents: unknown,
+  originalOrders?: readonly number[],
+) {
+  const orderCount = new Map<number, number>();
+  outlines.forEach((row, index) => {
+    const rawOrder = originalOrders?.[index] ?? row.order;
+    orderCount.set(rawOrder, (orderCount.get(rawOrder) ?? 0) + 1);
+  });
+  const orderToOutlineId = new Map<number, string>();
+  outlines.forEach((row, index) => {
+    const rawOrder = originalOrders?.[index] ?? row.order;
+    if (row.type !== "quiz" && orderCount.get(rawOrder) === 1) {
+      orderToOutlineId.set(rawOrder, row.id);
+    }
+  });
+
+  if (!Array.isArray(rawKnowledgeComponents)) return buildFallbackPlan(outlines, 4);
+
+  const kcs: KnowledgeComponent[] = [];
+  const points: Point[] = [];
+  const seenKcNames = new Set<string>();
+
+  for (const rawKc of rawKnowledgeComponents) {
+    if (kcs.length >= 12 || points.length >= 35) break;
+    const parsedKc = ModelKcItemSchema.safeParse(rawKc);
+    if (!parsedKc.success) continue;
+    const kcKey = normalizedKey(parsedKc.data.name);
+    if (seenKcNames.has(kcKey)) continue;
+
+    const kcId = randomUUID();
+    const kcPoints: Point[] = [];
+    const seenPointNames = new Set<string>();
+    for (const rawPt of parsedKc.data.points) {
+      if (points.length + kcPoints.length >= 35) break;
+      const parsedPt = ModelKcPointSchema.safeParse(rawPt);
+      if (!parsedPt.success) continue;
+      if (isNoisePointName(parsedPt.data.name)) continue;
+      const outlineId = orderToOutlineId.get(parsedPt.data.sourceOrder);
+      if (!outlineId) continue;
+      const ptKey = normalizedKey(parsedPt.data.name);
+      if (seenPointNames.has(ptKey)) continue;
+      seenPointNames.add(ptKey);
+      kcPoints.push({ id: randomUUID(), kcId, name: parsedPt.data.name.trim(), outlineId });
+    }
+    if (kcPoints.length === 0) continue;
+    seenKcNames.add(kcKey);
+    kcs.push({
+      id: kcId,
+      name: parsedKc.data.name.trim(),
+      ...(parsedKc.data.description?.trim() ? { description: parsedKc.data.description.trim() } : {}),
+      status: "confirmed",
+    });
+    points.push(...kcPoints);
+  }
+
+  if (kcs.length === 0 || points.length === 0) return buildFallbackPlan(outlines, 4);
+  return AssessmentPlanSchema.parse({
+    mapVersion: randomUUID(),
+    kcs,
+    points,
+    slots: makePlanSlots(kcs, points, 4),
+  });
+}
+
+/** 为已通过模型边界校验的大纲补齐领域 ID，并绑定知识点与考点清单。 */
+export function assembleSceneOutlines(
+  output: OutlineModelOutput,
+  rawKnowledgeComponents?: unknown,
+  originalOrders?: readonly number[],
+): SceneOutline[] {
   const rows = output.outlines.map((outline) => SceneOutlineSchema.parse({ ...outline, id: randomUUID() }));
   const last = rows.at(-1);
-  if (last?.type === "quiz") last.assessmentPlan = makePlan(coursePoints(rows));
+  if (last?.type === "quiz") {
+    last.assessmentPlan = buildAssessmentPlanFromModel(rows, rawKnowledgeComponents, originalOrders);
+  }
   return rows;
 }
 
@@ -136,18 +251,32 @@ export function validateOutlineSources(outlines: Array<{ sourceBlockIds?: string
   if (issues.length) throw new InvalidOutlineError(issues);
 }
 
-/** 复用模型语义门校验人工编辑，同时保留已有 ID、角色、类型与结构顺序。 */
-export function validateEditedOutline(courseTitle: string, outlines: SceneOutline[], requestedSceneCount: number, interactionMode: "off" | "auto" | "required", legacy = false) {
-  // 人工编辑也复用模型生成阶段的规则，避免两套大纲约束出现差异。
+/** 复用模型语义门校验人工编辑，同时按匹配原页保留已有 ID 与测验计划。 */
+export function validateEditedOutline(
+  courseTitle: string,
+  outlines: SceneOutline[],
+  requestedSceneCount: number,
+  interactionMode: "off" | "auto" | "required",
+) {
+  const byOrder = new Map(outlines.map((outline, idx) => [outline.order * 1000 + idx, outline]));
+  const sortedInputs = [...outlines].sort((a, b) => a.order - b.order);
   const normalized = validateAndNormalizeOutline({
     courseTitle,
-    outlines: outlines.map(({ id, ...outline }) => {
+    outlines: outlines.map(({ id, assessmentPlan, ...outline }) => {
       void id;
+      void assessmentPlan;
       return outline;
     }),
-  }, requestedSceneCount, interactionMode, legacy);
+  }, requestedSceneCount, interactionMode);
+  void byOrder;
   return {
     courseTitle: normalized.courseTitle,
-    outlines: normalized.outlines.map((outline, index) => SceneOutlineSchema.parse({ ...outline, id: outlines[index].id, assessmentPlan: outlines[index].assessmentPlan })),
+    outlines: normalized.outlines.map((outline, index) =>
+      SceneOutlineSchema.parse({
+        ...outline,
+        id: sortedInputs[index].id,
+        assessmentPlan: sortedInputs[index].assessmentPlan,
+      }),
+    ),
   };
 }

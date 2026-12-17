@@ -35,7 +35,7 @@ export function mapRepositoryError(error: unknown, requestId?: string): Reposito
     return { status: 500, body: createApiError("STORED_COURSE_INVALID", "数据库中的课程不符合当前数据契约", false, requestId) };
   }
   if (error instanceof LegacyCourseUnsupportedError) {
-    return { status: 410, body: createApiError("LEGACY_COURSE_UNSUPPORTED", "该课程使用旧版数据结构，请新建课程后重新生成", false, requestId) };
+    return { status: 410, body: createApiError("LEGACY_COURSE_UNSUPPORTED", "数据库包含旧版课程数据（当前仅支持 v7），请确认目标数据库或先完成版本迁移", false, requestId) };
   }
   if (error instanceof FutureCourseSchemaVersionError) {
     return { status: 409, body: createApiError("FUTURE_COURSE_SCHEMA_VERSION", "该课程由更高版本创建，当前服务无法读取", false, requestId) };

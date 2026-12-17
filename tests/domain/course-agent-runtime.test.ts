@@ -194,7 +194,7 @@ describe("Agent runtime", () => {
     const session = await sessions.createSession(course.id, "确认会话");
     const adapter = new MockAgentAdapter([{ toolCalls: [{
       name: "patch_stage",
-      arguments: { sceneId: quiz.id, expectedRevision: course.revision, intent: "缩短题干", operations: [{ op: "str_replace", path: "/content/questions/0/prompt", oldText: "课程内容的生成与展示", newText: "课程生成" }] },
+      arguments: { sceneId: quiz.id, expectedRevision: course.revision, intent: "缩短题干", operations: [{ op: "str_replace", path: "/content/questions/0/prompt", oldText: "下列判断正确的是", newText: "说法正确的是" }] },
     }] }]);
     const service = new CourseAgentService(courses, sessions, adapter);
     const events: AgentSseEvent[] = [];

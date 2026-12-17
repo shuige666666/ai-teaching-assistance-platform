@@ -162,25 +162,7 @@ export function validateSceneOutput(value: unknown, outline: SceneOutline, cours
     }
   }
 
-  const parsed = QuizSceneModelSchema.safeParse(value);
-  if (!parsed.success) {
-    throw new InvalidSceneError(parsed.error.issues.map((issue) => ({ path: issue.path.join("."), message: issue.message })));
-  }
-  const output = parsed.data;
-  const issues: SceneIssue[] = [];
-  const unsafeField = collectVisibleText(output).find((field) => containsForbiddenMarkup(field.value));
-  if (unsafeField) issues.push({ path: unsafeField.path, message: "非代码内容不能包含 HTML 标签或外部 URL" });
-  output.content.questions.forEach((question, questionIndex) => {
-    const optionKeys = question.options.map((option) => normalizedText(option.label));
-    if (new Set(optionKeys).size !== optionKeys.length) issues.push({ path: `content.questions.${questionIndex}.options`, message: "同一道题的选项不能重复" });
-    const answerPath = `content.questions.${questionIndex}.correctOptionIndexes`;
-    if (new Set(question.correctOptionIndexes).size !== question.correctOptionIndexes.length) issues.push({ path: answerPath, message: "正确答案索引不能重复" });
-    if (question.correctOptionIndexes.some((index) => index >= question.options.length)) issues.push({ path: answerPath, message: "正确答案索引超出选项范围" });
-    if (question.type === "single_choice" && question.correctOptionIndexes.length !== 1) issues.push({ path: answerPath, message: "单选题必须且只能有一个正确答案" });
-    if (question.type === "multiple_choice" && question.correctOptionIndexes.length < 2) issues.push({ path: answerPath, message: "多选题至少需要两个正确答案" });
-  });
-  if (issues.length > 0) throw new InvalidSceneError(issues);
-  return output;
+  throw new Error("quiz 场景由 question-batch 统一校验");
 }
 
 /** 将规范化模型 DTO 装配成可持久化 Scene，Action 身份始终由服务端生成。 */
@@ -192,8 +174,9 @@ export function assembleScene(input: {
   now: number;
 }): Scene {
   const { output, courseId, outline, metadata, now } = input;
+  if (output.type === "quiz") throw new Error("quiz 场景由 question-batch 统一校验");
   // 1. 根据场景类型创建播放动作。
-  const actions = output.type === "quiz" || output.type === "interactive"
+  const actions = output.type === "interactive"
     ? [{ id: randomUUID(), type: "speech" as const, text: output.narration }, { id: randomUUID(), type: "pause" as const, reason: "learner" as const }]
     : output.narrationSegments.map((segment) => ({ id: randomUUID(), type: "speech" as const, ...segment }));
   if (output.type === "slide") {
@@ -204,27 +187,9 @@ export function assembleScene(input: {
       actions, generation: metadata, createdAt: now, updatedAt: now,
     });
   }
-  if (output.type === "interactive") {
-    return SceneSchema.parse({
-      id: randomUUID(), courseId, outlineId: outline.id, type: "interactive", title: outline.title, summary: output.summary, order: outline.order,
-      content: output.content,
-      actions, generation: metadata, createdAt: now, updatedAt: now,
-    });
-  }
   return SceneSchema.parse({
-    id: randomUUID(), courseId, outlineId: outline.id, type: "quiz", title: output.title, summary: output.summary, order: outline.order,
-    content: {
-      type: "quiz",
-      questions: output.content.questions.map((question) => {
-        // 3. 给每个选项生成 ID，再将模型答案下标转换为领域 ID 数组。
-        const options = question.options.map((option) => ({ id: randomUUID(), label: option.label }));
-        return {
-          id: randomUUID(), type: question.type, prompt: question.prompt, options,
-          correctOptionIds: question.correctOptionIndexes.map((index) => options[index].id), explanation: question.explanation,
-        };
-      }),
-    },
-    // 4. 保存题目、播放动作和本次生成记录。
+    id: randomUUID(), courseId, outlineId: outline.id, type: "interactive", title: outline.title, summary: output.summary, order: outline.order,
+    content: output.content,
     actions, generation: metadata, createdAt: now, updatedAt: now,
   });
 }

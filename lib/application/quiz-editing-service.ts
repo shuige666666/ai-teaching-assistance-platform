@@ -3,12 +3,17 @@ import { CourseSchema, SceneSchema, type Course } from "@/lib/domain/schemas";
 import { EditQuizSceneInputSchema, type EditQuizSceneInput } from "@/lib/domain/quiz-edit";
 import { buildQuizQuestions } from "@/lib/domain/quiz-question-builder";
 import { CourseConflictError, type CourseRepository } from "@/lib/repository/course-repository";
+import type { QuizSessionRepository } from "@/lib/repository/quiz-session-repository";
 import { SceneApplicationError } from "./scene-generation-service";
 
 export class QuizEditingService {
-  constructor(private readonly repository: CourseRepository, private readonly now: () => number = Date.now) {}
+  constructor(
+    private readonly repository: CourseRepository,
+    private readonly now: () => number = Date.now,
+    private readonly sessions?: QuizSessionRepository,
+  ) {}
 
-  /** 发布人工调整后的题组，区分普通编辑与旧题撤回。 */
+  /** 发布人工调整后的题组，保留未改题目版本并支持对旧题及历史版本补做撤回。 */
   async edit(courseId: string, outlineId: string, input: EditQuizSceneInput): Promise<Course> {
     const parsed = EditQuizSceneInputSchema.parse(input);
     const current = await this.repository.get(courseId);
@@ -25,25 +30,38 @@ export class QuizEditingService {
       throw new SceneApplicationError("INVALID_COURSE_STATE", "课程已有生成操作，请稍后刷新重试");
     }
 
-    if(current.schemaVersion===6 && parsed.questions.length!==oldScene.content.questions.length) throw new SceneApplicationError("INVALID_COURSE_STATE","末测须保留计划题量");
+    if (parsed.questions.length !== oldScene.content.questions.length) {
+      throw new SceneApplicationError("INVALID_COURSE_STATE", "末测须保留计划题量");
+    }
     const now = Math.max(this.now(), current.updatedAt);
     const replacement = SceneSchema.parse({
       ...oldScene,
       id: randomUUID(),
-      content: { type: "quiz", questions: buildQuizQuestions(parsed.questions,oldScene.content) },
+      content: { type: "quiz", questions: buildQuizQuestions(parsed.questions, oldScene.content) },
       createdAt: now,
       updatedAt: now,
     });
 
-    // 不允许撤回其他课程或仍在使用的题目版本。
-    const withdrawQuestionIds=[...new Set(parsed.withdrawQuestionIds)];
-    if(replacement.type!=="quiz" || withdrawQuestionIds.some(id=>!oldScene.content.questions.some(q=>q.id===id)||replacement.content.questions.some(q=>q.id===id))) {
-      throw new SceneApplicationError("INVALID_COURSE_STATE","撤回旧题前，请先修改该题的题干、选项或正确答案");
+    const withdrawQuestionIds = [...new Set(parsed.withdrawQuestionIds)];
+    const activeIds = new Set(replacement.type === "quiz" ? replacement.content.questions.map((q) => q.id) : []);
+    const oldIds = new Set(oldScene.content.questions.map((q) => q.id));
+    for (const id of withdrawQuestionIds) {
+      if (activeIds.has(id)) {
+        throw new SceneApplicationError("INVALID_COURSE_STATE", "撤回旧题前，请先修改该题的题干、选项或正确答案");
+      }
+      if (!oldIds.has(id) && !(await this.sessions?.hasQuestionInHistory(courseId, id))) {
+        throw new SceneApplicationError("INVALID_COURSE_STATE", "只能撤回本课测验曾经使用过的题目版本");
+      }
     }
-    return this.repository.save(CourseSchema.parse({
-      ...current,
-      scenes: current.scenes.map((scene) => scene.outlineId === outlineId ? replacement : scene),
-      updatedAt: now,
-    }), current.revision, current.schemaVersion===5 ? { clearQuizAttemptsForSceneId: oldScene.id } : {withdrawQuestionIds});
+
+    return this.repository.save(
+      CourseSchema.parse({
+        ...current,
+        scenes: current.scenes.map((scene) => (scene.outlineId === outlineId ? replacement : scene)),
+        updatedAt: now,
+      }),
+      current.revision,
+      { withdrawQuestionIds },
+    );
   }
 }

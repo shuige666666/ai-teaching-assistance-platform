@@ -15,7 +15,8 @@ import type { GenerationRunRepository } from "./generation-run-repository";
 
 interface GenerationRunRow extends RowDataPacket {
   id: string;
-  course_id: string;
+  course_id: string | null;
+  course_title_snapshot?: string | null;
   run_type: GenerationRun["runType"];
   status: GenerationRun["status"];
   provider: string | null;
@@ -52,6 +53,7 @@ function mapRow(row: GenerationRunRow): GenerationRun {
   return GenerationRunSchema.parse({
     id: row.id,
     courseId: row.course_id,
+    courseTitleSnapshot: optionalString(row.course_title_snapshot ?? null),
     runType: row.run_type,
     status: row.status,
     provider: optionalString(row.provider),
@@ -106,13 +108,13 @@ export class MySQLGenerationRunRepository implements GenerationRunRepository {
     try {
       await this.pool.execute<ResultSetHeader>(
         `INSERT INTO generation_runs (
-          id, course_id, run_type, status, provider, model, prompt_version, method_version, root_request_id,
+          id, course_id, course_title_snapshot, run_type, status, provider, model, prompt_version, method_version, root_request_id,
           base_revision, final_revision, requested_scene_count, succeeded_scene_count, failed_scene_count,
           first_pass_succeeded_count, model_calls, repair_count, repair_succeeded_count, input_tokens,
           output_tokens, usage_status, active_duration_ms, error_code, config_json, started_at, finished_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, NULL, NULL, 'unavailable', 0, NULL, ?, ?, NULL, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, NULL, NULL, 'unavailable', 0, NULL, ?, ?, NULL, ?)`,
         [
-          run.id, run.courseId, run.runType, run.status, run.provider ?? null, run.model ?? null,
+          run.id, run.courseId, input.courseTitle ?? null, run.runType, run.status, run.provider ?? null, run.model ?? null,
           run.promptVersion ?? null, run.methodVersion ?? null, run.rootRequestId ?? null, run.baseRevision,
           run.finalRevision ?? null, run.requestedSceneCount, run.config ? JSON.stringify(run.config) : null,
           run.startedAt, run.updatedAt,
@@ -207,17 +209,21 @@ export class MySQLGenerationRunRepository implements GenerationRunRepository {
     try {
       const where = startedAtFrom === undefined ? "" : "WHERE r.started_at >= ?";
       const [rows] = await this.pool.execute<GenerationRunRow[]>(
-        `SELECT r.*, c.title AS course_title FROM generation_runs r
-         INNER JOIN courses c ON c.id = r.course_id ${where}
+        `SELECT r.*, COALESCE(c.title, r.course_title_snapshot, '已归档课程') AS course_title FROM generation_runs r
+         LEFT JOIN courses c ON c.id = r.course_id ${where}
          ORDER BY r.started_at DESC`,
         startedAtFrom === undefined ? [] : [startedAtFrom],
       );
-      return rows.map((row) => ({ ...mapRow(row), courseTitle: row.course_title ?? "未命名课程" }));
+      return rows.map((row) => ({ ...mapRow(row), courseTitle: row.course_title ?? "已归档课程" }));
     } catch (error) { rethrow(error); }
   }
 
-  async deleteByCourseId(courseId: string) {
-    try { await this.pool.execute<ResultSetHeader>("DELETE FROM generation_runs WHERE course_id = ?", [courseId]); }
-    catch (error) { rethrow(error); }
+  async archiveByCourseId(courseId: string, titleSnapshot?: string) {
+    try {
+      await this.pool.execute<ResultSetHeader>(
+        "UPDATE generation_runs SET course_title_snapshot = COALESCE(?, course_title_snapshot), course_id = NULL WHERE course_id = ?",
+        [titleSnapshot ?? null, courseId],
+      );
+    } catch (error) { rethrow(error); }
   }
 }

@@ -7,7 +7,6 @@ export const PROMPT_TEMPLATE_FILES = {
   "outline-generation-system": "outline-generation-system.md",
   "outline-repair-system": "outline-repair-system.md",
   "scene-slide-generation-system": "scene-slide-generation-system.md",
-  "scene-quiz-generation-system": "scene-quiz-generation-system.md",
   "scene-interactive-common-rules": "scene-interactive-common-rules.md",
   "scene-interactive-diagram-rules": "scene-interactive-diagram-rules.md",
   "scene-interactive-simulation-rules": "scene-interactive-simulation-rules.md",

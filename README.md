@@ -13,9 +13,18 @@
 
 ## 当前状态
 
-### Stage 4.5 · 课程末测和巩固练习
+### Stage 4.6 · v7 单版本契约、知识点分层与课程库重建（2026-12-17，已全面完成并验收）
 
-启动新版前，在目标开发库执行 `pnpm db:migrate` 应用 [010 迁移](migrations/010_quiz_sessions.sql)。迁移增加独立答卷和题目撤回记录，并扩展旧作答表。原 v4/v5 课程保持旧布局和原作答行为。以下历史里程碑中的 v5、逐题判分和清理旧作答说明适用于旧版。
+运行环境执行 `pnpm db:migrate` 应用 [010 迁移](migrations/010_quiz_sessions.sql) 与 [011 迁移](migrations/011_generation_runs_preserve_on_delete.sql)。当前正式主链与本机 `ai_teaching` 课程库已全部收敛到 **Course v7 唯一数据契约**：
+
+1. **Course v7 单版本运行与旧兼容清理**：`CourseSchema`、`MySQLCourseRepository` 与 `InMemoryCourseRepository` 只读写 `schemaVersion = 7`；移除 `v4 -> v5` 升级器、`quiz-attempts` 旧逐题路由、`QuizRenderer` 及按场景清理旧作答逻辑，遇到非 v7 行明确报错（`LEGACY_COURSE_UNSUPPORTED`）。
+2. **两级知识点映射与简化审核**：大纲 (`outline.v2.7`) 一次生成 `knowledgeComponents`（KC）与细分考点建议并按来源页绑定稳定 UUID；大纲审核页使用 `KnowledgeMapEditor` 完成 `confirmed / provisional` 两态与 4 项核心编辑（新建 KC、KC 改名/说明/标为已确认/删空组、考点归属 KC 与来源页下拉重绑、考点增删改），并保留稳定 `mapVersion`。
+3. **统一出题、复习与历史快照**：末测与 `/practice/[courseId]` 共享 `assessmentPlan`、`question-batch`（`scene-quiz.v3.3`）与 `QuizSessionRepository`；练习按 `scope`（`all / kcs + preferPointIds / points`）分配任务并支持 URL 参数异常提示、防抖草稿保存、错误同步恢复、历史版本补撤回、按 KC 分组回顾与课堂讲解回看返回。
+4. **用量保留（方案 2B）**：迁移 `011` 将 `generation_runs.course_id` 改为可空且外键 `ON DELETE SET NULL`，删课或随文件夹删课时在事务内写入 `course_title_snapshot`，`/settings` 保留已归档课程的历史运行统计并标注 `（已归档）`。
+
+细节、真实 DeepSeek 对照评测与 9 门正式 v7 课程重建结果见 [Stage 4.6 方案](docs/stage-plans/stage-4.6-knowledge-components.md)、[Stage 4.6E/F 验收报告](docs/stage-plans/stage-4.6-evaluation.md) 与 [当前开发状态](docs/07-development-status.md)。
+
+### 历史基线：Stage 4.5 · 课程末测和巩固练习（2026-12-16 冻结基线）
 
 1. 新建 v6 课程时，4～8 个场景中最后一个是课程测验。大纲审核时设置 3～5 题（默认 4），按题分配考点。教学页生成完成后再出题。制作页可预览、人工编辑和 AI 单题换题。
 2. 课堂末测支持标记、保存、回看和统一交卷。修改题目只影响新答卷。若教师明确撤回错误版本，已提交结果排除该题，未提交的受影响答卷需重新开始。

@@ -35,10 +35,12 @@ describe("CourseDeckService", () => {
     expect(saved?.sceneProgress.map((item) => item.outlineId)).toEqual(saved?.outlines.map((item) => item.id));
   });
 
-  it("delete 先冻结确认，再按 sceneId 删除并重排", async () => {
+  it("delete 要求重绑被考点引用的教学页，先冻结确认，再按 sceneId 删除并重排", async () => {
     const { repository, course, service } = await setup();
     const target = course.scenes[0];
-    const prepared = await service.prepareDelete(course.id, course.revision, target.id);
+    const fallbackOutline = course.outlines[1];
+    await expect(service.prepareDelete(course.id, course.revision, target.id)).rejects.toThrow("replacementOutlineId");
+    const prepared = await service.prepareDelete(course.id, course.revision, target.id, fallbackOutline.id);
     expect(prepared.kind).toBe("delete");
     const result = await service.commitDelete(prepared);
     const saved = await repository.get(course.id);
@@ -46,6 +48,8 @@ describe("CourseDeckService", () => {
     expect(saved?.requestedSceneCount).toBe(4);
     expect(saved?.scenes.some((scene) => scene.id === target.id)).toBe(false);
     expect(saved?.outlines.map((item) => item.order)).toEqual([1, 2, 3, 4]);
+    const savedQuizOutline = saved?.outlines.find((o) => o.type === "quiz");
+    expect(savedQuizOutline?.assessmentPlan?.points.some((pt) => pt.outlineId === target.outlineId)).toBe(false);
   });
 
   it("移动到原位置和重命名原值不增长 revision", async () => {

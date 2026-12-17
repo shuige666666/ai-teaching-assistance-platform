@@ -16,7 +16,7 @@ export async function POST(request: Request, context: { params: Promise<{ course
     const course = await new SceneGenerationService(getCourseRepository(), adapter, sceneTimeoutMs)
       .revise(courseId, outlineId, input.expectedRevision, requestId, {
         instruction: input.instruction,
-        confirmQuizAttemptDeletion: input.confirmQuizAttemptDeletion,
+        confirmQuizUpdate: input.confirmQuizUpdate,
         requestSignal: request.signal,
       });
     const scene = course.scenes.find((item) => item.outlineId === outlineId)!;

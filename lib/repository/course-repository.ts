@@ -3,7 +3,6 @@ import type { CourseMaterial } from "@/lib/materials/types";
 
 export type CourseSaveOptions = {
   withdrawQuestionIds?: string[];
-  clearQuizAttemptsForSceneId?: string;
   replaceMaterials?: CourseMaterial[];
 };
 

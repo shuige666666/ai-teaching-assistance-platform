@@ -4,6 +4,7 @@ import { ClassroomRuntime } from "@/components/course/classroom-runtime";
 import { SceneRenderer } from "@/components/renderers/scene-renderer";
 import { SlideRenderer } from "@/components/renderers/slide-renderer";
 import { createFixtureCourse, materializeFixtureCourse } from "@/lib/domain/fixture";
+import { learnerCourse } from "@/lib/domain/learner-course";
 import { CourseSchema } from "@/lib/domain/schemas";
 
 describe("SlideRenderer", () => {
@@ -44,15 +45,15 @@ describe("SlideRenderer", () => {
     expect(html).toContain(" Q ");
   });
 
-  it("根据 Scene 判别字段选择 slide 和 quiz 渲染器", () => {
+  it("SceneRenderer 渲染教学 slide，ClassroomRuntime 为末测切换到 QuizWorkspace", () => {
     const course = materializeFixtureCourse(createFixtureCourse("软件测试", 4));
-    const slide = course.scenes.find((scene) => scene.type === "slide");
-    const quiz = course.scenes.find((scene) => scene.type === "quiz");
+    const safeCourse = learnerCourse(course);
+    const slide = safeCourse.scenes.find((scene) => scene.type === "slide");
+    const quizIndex = safeCourse.scenes.findIndex((scene) => scene.type === "quiz");
     expect(slide && renderToStaticMarkup(<SceneRenderer scene={slide} />)).toContain("data-testid=\"slide-renderer\"");
-    const quizHtml = quiz && renderToStaticMarkup(<SceneRenderer scene={quiz} />);
-    expect(quizHtml).toContain("data-testid=\"quiz-renderer\"");
-    expect(quizHtml).toContain("单选题");
-    expect(quizHtml).toContain("多选题");
+    const quizHtml = renderToStaticMarkup(<ClassroomRuntime course={safeCourse} initialIndex={quizIndex} />);
+    expect(quizHtml).toContain("data-testid=\"quiz-workspace\"");
+    expect(quizHtml).toContain("检验这节课的理解");
   });
 
   it("partial_failed 课程只渲染已保存场景并标明原始场景序号", () => {
@@ -73,7 +74,7 @@ describe("SlideRenderer", () => {
       updatedAt: now,
     });
 
-    const html = renderToStaticMarkup(<ClassroomRuntime course={partial} />);
+    const html = renderToStaticMarkup(<ClassroomRuntime course={learnerCourse(partial)} />);
     expect(html).toContain("PARTIAL COURSE PREVIEW");
     expect(html).toContain("已生成 3 / 4 个场景");
     expect(html).toContain("打开场景 3");

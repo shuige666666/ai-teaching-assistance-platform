@@ -1,15 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { planTasks } from "@/lib/domain/assessment";
-import { generateQuestions, QUESTION_VERSION } from "./question-batch";
+import { planTasksFromSlots } from "@/lib/domain/assessment";
+import { generateQuestionBatch, QUESTION_VERSION } from "./question-batch";
 import type { AIAdapter, GenerateTextInput, GenerateTextResult } from "@/lib/ai/contracts";
 import { AIAdapterError, type AIErrorCode } from "@/lib/ai/contracts";
-import type { Course, GenerationMetadata, Scene, SceneOutline } from "@/lib/domain/schemas";
+import { SceneSchema, type Course, type GenerationMetadata, type QuizContent, type Scene, type SceneOutline } from "@/lib/domain/schemas";
 import type { MaterialContextBlock } from "@/lib/materials/types";
 import { MATERIAL_GENERATION_RULES } from "@/lib/materials/context";
 import { writeServerEvent } from "@/lib/observability/server-log";
 import { InvalidOutlineError } from "./outline-schema";
 import { assembleScene, InvalidSceneError, parseSceneResponse, validateSceneOutput } from "./scene-schema";
-import { buildQuizUserPrompt, QUIZ_PROMPT_VERSION, QUIZ_SYSTEM_PROMPT } from "./prompts/scene-quiz.v2";
 import { buildInteractivePrompt } from "./prompts/scene-interactive.v2";
 import { buildSceneRepairPrompt, SCENE_REPAIR_SYSTEM_PROMPT } from "./prompts/scene-repair.v1";
 import { buildSlideUserPrompt, SLIDE_PROMPT_VERSION, SLIDE_SYSTEM_PROMPT } from "./prompts/scene-slide.v2";
@@ -17,7 +16,6 @@ import { logUpstreamFailure, logUpstreamSuccess, retryDelayMs, waitForRetry } fr
 import { buildAttemptMetrics, type GenerationAttemptMetrics } from "./attempt-metrics";
 
 export const SLIDE_MAX_OUTPUT_TOKENS = 8_000;
-export const QUIZ_MAX_OUTPUT_TOKENS = 3_500;
 
 export class SceneGenerationError extends Error {
   public readonly attemptMetrics?: GenerationAttemptMetrics;
@@ -55,27 +53,30 @@ export async function generateScene(
     requestId: string;
     signal: AbortSignal;
     materialContext?: MaterialContextBlock[];
+    avoid?: string[];
     regeneration?:
       | { kind: "regenerate"; replacedSceneSummary: string; runtimeError: string }
       | { kind: "revise"; instruction: string; existingScene: unknown }
       | { kind: "insert"; instruction: string };
+    allowQuizShrink?: boolean;
   },
 ): Promise<Scene> {
   const startedAt = Date.now();
   const successfulResults: GenerateTextResult[] = [];
   let upstreamCalls = 0;
   let repairAttempted = false;
-  const maxCalls = 4;
   // 1. 读取上一场的摘要，作为本场的上下文。
   const previousSummary = previousSceneSummary(input.course, input.outline);
+  const isQuiz = input.outline.type === "quiz";
+  const maxCalls = isQuiz ? 8 : 4;
   const promptSpec = input.outline.type === "slide"
     ? { version: SLIDE_PROMPT_VERSION, system: SLIDE_SYSTEM_PROMPT, user: buildSlideUserPrompt(input.course, input.outline, previousSummary), maxOutputTokens: SLIDE_MAX_OUTPUT_TOKENS }
-    : input.outline.type === "quiz"
-      ? { version: QUIZ_PROMPT_VERSION, system: QUIZ_SYSTEM_PROMPT, user: buildQuizUserPrompt(input.course, input.outline, previousSummary), maxOutputTokens: QUIZ_MAX_OUTPUT_TOKENS }
+    : isQuiz
+      ? { version: QUESTION_VERSION, system: "", user: "", maxOutputTokens: 6_000 }
       : buildInteractivePrompt(input.course, input.outline, previousSummary);
   const materialRules = input.materialContext?.length ? `\n${MATERIAL_GENERATION_RULES}` : "";
-  const finalPlan = input.course.schemaVersion === 6 && input.outline.type === "quiz" ? input.outline.assessmentPlan : undefined;
-  const promptVersion = (finalPlan ? QUESTION_VERSION : promptSpec.version) + (materialRules ? "+materials.v1" : "");
+  const finalPlan = isQuiz ? input.outline.assessmentPlan : undefined;
+  const promptVersion = promptSpec.version + (materialRules ? "+materials.v1" : "");
   const systemPrompt = promptSpec.system + materialRules;
 
   function attemptOptions(options: ErrorOptions = {}) {
@@ -121,7 +122,7 @@ export async function generateScene(
           ...call,
           requestId: input.requestId,
           signal: input.signal,
-          maxOutputTokens: finalPlan ? 6000 : promptSpec.maxOutputTokens,
+          maxOutputTokens: promptSpec.maxOutputTokens,
           outputFormat: input.outline.type === "interactive" ? "text" : "json",
           disableThinking: true,
         });
@@ -152,24 +153,60 @@ export async function generateScene(
   }
 
   // 新版整卷与独立练习共用出题及盲解逻辑，讲稿只说明操作。
-  if (finalPlan) {
+  if (isQuiz) {
+    if (!finalPlan) {
+      throw new SceneGenerationError("INVALID_MODEL_OUTPUT", "测验大纲缺少知识点与考点计划", false, 0, undefined, attemptOptions());
+    }
     try {
-      const questions = await generateQuestions(input.course,planTasks(finalPlan),(systemPrompt,userPrompt,repair)=>{
-        repairAttempted ||= repair;
-        return callAI({stage: repair?"repair":"scene",systemPrompt,userPrompt});
-      },{materials:input.materialContext,instruction:input.regeneration});
-      const now=Date.now(), last=successfulResults.at(-1)!;
-      return {
-        id:randomUUID(),courseId:input.course.id,outlineId:input.outline.id,order:input.outline.order,
-        title:input.outline.title,type:"quiz",content:{type:"quiz",questions},createdAt:now,updatedAt:now,
-        summary:`课程测验，共 ${questions.length} 题`,
-        sourceBlockIds:input.materialContext?.map(b=>b.id),
-        actions:[{id:randomUUID(),type:"speech",text:`共 ${questions.length} 道题，交卷前可修改答案，交卷后查看解析。`},{id:randomUUID(),type:"pause",reason:"learner"}],
-        generation:{provider:last.provider,model:last.model,promptVersion,requestId:input.requestId,durationMs:now-startedAt,generatedAt:now,upstreamCalls,repaired:repairAttempted,usage:mergeUsage(successfulResults)},
-      };
-    } catch(error) {
-      if(error instanceof SceneGenerationError) throw error;
-      throw new SceneGenerationError("INVALID_MODEL_OUTPUT","末测题目复核失败，请重试",true,upstreamCalls,undefined,attemptOptions({cause:error}));
+      const tasks = planTasksFromSlots(finalPlan, finalPlan.slots);
+      const batch = await generateQuestionBatch(
+        input.course,
+        tasks,
+        (systemPrompt, userPrompt, repair) => {
+          repairAttempted ||= repair;
+          return callAI({ stage: repair ? "repair" : "scene", systemPrompt, userPrompt });
+        },
+        {
+          materials: input.materialContext,
+          avoid: input.avoid,
+          instruction: input.regeneration,
+          maxPasses: 3,
+          allowPriorRepeatFallback: false,
+          requestId: input.requestId,
+        },
+      );
+      let questions: QuizContent["questions"];
+      if (batch.questions.size === tasks.length) {
+        questions = tasks.map((_, i) => batch.questions.get(i)!);
+      } else if (input.allowQuizShrink && !batch.upstreamError && batch.questions.size >= 3) {
+        questions = tasks.flatMap((_, i) => {
+          const q = batch.questions.get(i);
+          return q ? [q] : [];
+        });
+        writeServerEvent("info", "quiz.final.adjusted", {
+          requestId: input.requestId,
+          courseId: input.course.id,
+          requested: tasks.length,
+          final: questions.length,
+          failedCount: batch.failed.length,
+        });
+      } else if (batch.upstreamError !== undefined) {
+        throw batch.upstreamError;
+      } else {
+        throw new Error("部分题目的格式、唯一性或答案复核未通过，请重试");
+      }
+      const now = Date.now(), last = successfulResults.at(-1)!;
+      return SceneSchema.parse({
+        id: randomUUID(), courseId: input.course.id, outlineId: input.outline.id, order: input.outline.order,
+        title: input.outline.title, type: "quiz", content: { type: "quiz", questions }, createdAt: now, updatedAt: now,
+        summary: `课程测验，共 ${questions.length} 题`,
+        sourceBlockIds: input.materialContext?.map((b) => b.id),
+        actions: [{ id: randomUUID(), type: "speech", text: `共 ${questions.length} 道题，交卷前可修改答案，交卷后查看解析。` }, { id: randomUUID(), type: "pause", reason: "learner" }],
+        generation: { provider: last.provider, model: last.model, promptVersion, requestId: input.requestId, durationMs: now - startedAt, generatedAt: now, upstreamCalls, repaired: repairAttempted, usage: mergeUsage(successfulResults) },
+      });
+    } catch (error) {
+      if (error instanceof SceneGenerationError) throw error;
+      throw new SceneGenerationError("INVALID_MODEL_OUTPUT", "末测题目复核失败，请重试", true, upstreamCalls, undefined, attemptOptions({ cause: error }));
     }
   }
 

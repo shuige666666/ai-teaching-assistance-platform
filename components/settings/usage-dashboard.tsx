@@ -150,7 +150,7 @@ export function UsageDashboard() {
           <article className="usage-panel usage-table-panel">
             <header><div><span>明细</span><h2>最近运行</h2></div><small>最多显示 20 条</small></header>
             <div className="usage-table-scroll"><table><thead><tr><th>课程与类型</th><th>状态</th><th>场景</th><th>模型调用</th><th>repair</th><th>有效耗时</th><th>开始时间</th></tr></thead><tbody>
-              {data.recentRuns.map((run) => <tr key={run.id}><td><Link href={`/generation/${run.courseId}`}>{run.courseTitle}</Link><small>{typeLabels[run.runType]}</small></td><td><span className={`usage-status usage-status--${run.status}`}>{statusLabels[run.status]}</span></td><td>{run.succeededScenes} / {run.requestedScenes}</td><td>{run.modelCalls}</td><td>{run.repairCount}</td><td>{formatDuration(run.activeDurationMs)}</td><td>{formatDate(run.startedAt)}</td></tr>)}
+              {data.recentRuns.map((run) => <tr key={run.id}><td>{run.courseId ? <Link href={`/generation/${run.courseId}`}>{run.courseTitle}</Link> : <span>{run.courseTitle}（已归档）</span>}<small>{typeLabels[run.runType]}</small></td><td><span className={`usage-status usage-status--${run.status}`}>{statusLabels[run.status]}</span></td><td>{run.succeededScenes} / {run.requestedScenes}</td><td>{run.modelCalls}</td><td>{run.repairCount}</td><td>{formatDuration(run.activeDurationMs)}</td><td>{formatDate(run.startedAt)}</td></tr>)}
               {data.recentRuns.length === 0 ? <tr><td colSpan={7}>统计启用后生成课程，这里会显示运行记录。</td></tr> : null}
             </tbody></table></div>
           </article>

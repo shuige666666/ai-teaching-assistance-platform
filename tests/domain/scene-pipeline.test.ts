@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { MockAIAdapter } from "@/lib/ai/mock-adapter";
 import { AIAdapterError, type AIAdapter } from "@/lib/ai/contracts";
+import { SceneGenerationService } from "@/lib/application/scene-generation-service";
+import { getCourseAssessmentPlan, makePlanSlots } from "@/lib/domain/assessment";
 import { createFixtureCourse } from "@/lib/domain/fixture";
+import { InMemoryCourseRepository } from "@/lib/repository/in-memory-course-repository";
 import { generateScene, SLIDE_MAX_OUTPUT_TOKENS } from "@/lib/generation/scene-pipeline";
 import { assembleScene, InvalidSceneError, validateSceneOutput } from "@/lib/generation/scene-schema";
 
@@ -55,41 +58,47 @@ describe("scene generation boundary", () => {
     expect(scene.actions).toHaveLength(1);
   });
 
-  it("quiz 用正确答案索引装配服务端 option id 和 learner pause", () => {
-    const course = createFixtureCourse("测验契约测试", 3);
-    const outline = course.outlines[2];
-    const output = validateSceneOutput(validQuiz, outline);
-    const scene = assembleScene({
-      output,
-      courseId: course.id,
-      outline,
-      metadata: { provider: "mock", model: "test", promptVersion: "test", requestId: "req", durationMs: 1, upstreamCalls: 1, repaired: false, generatedAt: 1 },
-      now: 1,
-    });
-    if (scene.type !== "quiz") throw new Error("quiz expected");
-    expect(scene.content.questions[0].correctOptionIds).toEqual([scene.content.questions[0].options[0].id]);
+  it("末测通过 question-batch 装配 itemId、task、服务端选项 ID 和固定 learner pause", async () => {
+    const repository = new InMemoryCourseRepository();
+    let course = await repository.create(createFixtureCourse("测验契约测试", 3));
+    const service = new SceneGenerationService(repository, new MockAIAdapter());
+    for (const outline of course.outlines) {
+      course = await service.generate(course.id, outline.id, course.revision, `quiz-contract-${outline.order}`);
+    }
+    const outline = course.outlines.at(-1)!;
+    const scene = course.scenes.find((item) => item.outlineId === outline.id);
+    if (!scene || scene.type !== "quiz") throw new Error("quiz expected");
+    expect(scene.content.questions.length).toBeGreaterThanOrEqual(3);
+    expect(scene.content.questions.every((q) => Boolean(q.itemId) && Boolean(q.task.kc.id))).toBe(true);
+    expect(scene.content.questions.every((q) => q.correctOptionIds.every((id) => q.options.some((o) => o.id === id)))).toBe(true);
     expect(scene.actions.at(-1)).toMatchObject({ type: "pause", reason: "learner" });
   });
 
-  it("忽略模型元素 ID，并继续拒绝越界答案、重复选项和讲稿 HTML", () => {
+  it("忽略模型元素 ID，拒绝越界/旧版 quiz DTO 和讲稿 HTML", () => {
     const course = createFixtureCourse("非法场景测试", 3);
     const output = validateSceneOutput({
       ...validSlide,
       content: { ...validSlide.content, elements: validSlide.content.elements.map((element) => ({ ...element, id: "model-id" })) },
     }, course.outlines[0]);
     expect(output.type === "slide" && output.content.elements.every((element) => element.id !== "model-id")).toBe(true);
-    expect(() => validateSceneOutput({ ...validQuiz, content: { questions: [{ ...validQuiz.content.questions[0], options: [{ label: "重复" }, { label: "重复" }], correctOptionIndexes: [3] }] } }, course.outlines[2])).toThrowError(InvalidSceneError);
+    expect(() => validateSceneOutput(validQuiz, course.outlines[2])).toThrow();
+    expect(() => validateSceneOutput({ ...validQuiz, content: { questions: [{ ...validQuiz.content.questions[0], options: [{ label: "重复" }, { label: "重复" }], correctOptionIndexes: [3] }] } }, course.outlines[2])).toThrow();
     expect(() => validateSceneOutput({ ...validSlide, narration: "请执行 <script>bad()</script>" }, course.outlines[0])).toThrowError(InvalidSceneError);
   });
 
-  it("multiple_choice 将多个答案下标装配为正确选项 ID", () => {
-    const course = createFixtureCourse("多选契约测试", 3);
-    const outline = course.outlines[2];
-    const output = validateSceneOutput({ ...validQuiz, content: { questions: [{ ...validQuiz.content.questions[0], type: "multiple_choice", correctOptionIndexes: [0, 1] }] } }, outline);
-    const scene = assembleScene({ output, courseId: course.id, outline, metadata: { provider: "mock", model: "test", promptVersion: "test", requestId: "req", durationMs: 1, upstreamCalls: 1, repaired: false, generatedAt: 1 }, now: 1 });
-    if (scene.type !== "quiz") throw new Error("quiz expected");
-    expect(scene.content.questions[0].type).toBe("multiple_choice");
-    expect(scene.content.questions[0].correctOptionIds).toEqual(scene.content.questions[0].options.slice(0, 2).map((option) => option.id));
+  it("multiple_choice 在末测生成链中将多个正确选项装配为选项 ID", async () => {
+    const repository = new InMemoryCourseRepository();
+    let course = await repository.create(createFixtureCourse("多选契约测试", 4));
+    const service = new SceneGenerationService(repository, new MockAIAdapter());
+    for (const outline of course.outlines) {
+      course = await service.generate(course.id, outline.id, course.revision, `quiz-multi-${outline.order}`);
+    }
+    const outline = course.outlines.at(-1)!;
+    const scene = course.scenes.find((item) => item.outlineId === outline.id);
+    if (!scene || scene.type !== "quiz") throw new Error("quiz expected");
+    const multi = scene.content.questions.find((q) => q.type === "multiple_choice");
+    expect(multi).toBeDefined();
+    expect(multi?.correctOptionIds.length).toBeGreaterThanOrEqual(2);
   });
 
   it("净化 text 富文本并允许 code lines 保存只读 JSX", () => {
@@ -226,5 +235,145 @@ describe("scene generation boundary", () => {
     });
 
     expect(scene.generation).toMatchObject({ provider: "deepseek", upstreamCalls: 2, repaired: false });
+  });
+
+  it("末测首次生成 1/4 顽固失败时自动缩减为 3 题并同步 slots，3 题下不再缩减", async () => {
+    const repository = new InMemoryCourseRepository();
+    const base = createFixtureCourse("末测缩减测试", 4);
+    const basePlan = getCourseAssessmentPlan(base)!;
+    expect(basePlan.slots).toHaveLength(4);
+    let course = await repository.create(base);
+    const mockSlides = new MockAIAdapter();
+    for (const outline of course.outlines) {
+      if (outline.type !== "quiz") {
+        course = await new SceneGenerationService(repository, mockSlides).generate(course.id, outline.id, course.revision, `s-${outline.order}`);
+      }
+    }
+
+    const qItem = (prompt: string) => ({
+      type: "single_choice",
+      prompt,
+      options: ["对", "错", "无关"],
+      correctOptionIndexes: [0],
+      explanation: "解析",
+      hint: "提示",
+      reasons: ["对", "错", "无关"],
+    });
+    const badPointName = basePlan.points.find((p) => p.id === basePlan.slots[3])!.name;
+    let seq = 0;
+    const shrinkAdapter: AIAdapter = {
+      async generateText(input) {
+        if (input.systemPrompt.includes("独立解答")) {
+          const parsed = JSON.parse(input.userPrompt.slice(input.userPrompt.indexOf("\n题目：") + 4)) as Array<{ prompt: string }>;
+          return {
+            provider: "deepseek",
+            model: "fixture",
+            text: JSON.stringify({
+              answers: parsed.map((item) => (item.prompt.includes("顽固") ? [1] : [0])),
+              issues: parsed.map(() => ""),
+            }),
+          };
+        }
+        const match = input.userPrompt.match(/\n任务 JSON：(\[[\s\S]*?\])\n要求：/);
+        const tasks = JSON.parse(match![1]) as Array<{ name: string }>;
+        return {
+          provider: "deepseek",
+          model: "fixture",
+          text: JSON.stringify({
+            questions: tasks.map((t) => {
+              seq += 1;
+              return qItem(`${t.name === badPointName ? "顽固" : "正常"}-${seq}-${t.name}`);
+            }),
+          }),
+        };
+      },
+    };
+
+    const quizOutline = course.outlines.find((o) => o.type === "quiz")!;
+    const ready = await new SceneGenerationService(repository, shrinkAdapter).generate(
+      course.id,
+      quizOutline.id,
+      course.revision,
+      "quiz-shrink",
+    );
+    expect(ready.status).toBe("ready");
+    const savedQuiz = ready.scenes.find((s) => s.type === "quiz");
+    if (!savedQuiz || savedQuiz.type !== "quiz") throw new Error("quiz missing");
+    expect(savedQuiz.content.questions).toHaveLength(3);
+    const updatedPlan = getCourseAssessmentPlan(ready)!;
+    expect(updatedPlan.slots).toHaveLength(3);
+    expect(updatedPlan.mapVersion).toBe(basePlan.mapVersion);
+
+    // 修订已有末测（replaceReadyScene）不允许缩减，2/3 通过仍报错并保留原 3 题末测
+    const nextBadName = updatedPlan.points.find((p) => p.id === updatedPlan.slots[0])!.name;
+    const reviseFailAdapter: AIAdapter = {
+      async generateText(input) {
+        if (input.systemPrompt.includes("独立解答")) {
+          const parsed = JSON.parse(input.userPrompt.slice(input.userPrompt.indexOf("\n题目：") + 4)) as Array<{ prompt: string }>;
+          return {
+            provider: "deepseek",
+            model: "fixture",
+            text: JSON.stringify({
+              answers: parsed.map((item) => (item.prompt.includes("顽固") ? [1] : [0])),
+              issues: parsed.map(() => ""),
+            }),
+          };
+        }
+        const match = input.userPrompt.match(/\n任务 JSON：(\[[\s\S]*?\])\n要求：/);
+        const tasks = JSON.parse(match![1]) as Array<{ name: string }>;
+        return {
+          provider: "deepseek",
+          model: "fixture",
+          text: JSON.stringify({
+            questions: tasks.map((t, idx) => qItem(`${t.name === nextBadName ? "顽固" : "新题"}-${Date.now()}-${idx}`)),
+          }),
+        };
+      },
+    };
+    await expect(
+      new SceneGenerationService(repository, reviseFailAdapter).revise(ready.id, quizOutline.id, ready.revision, "revise-no-shrink", {
+        instruction: "换一套题",
+        confirmQuizUpdate: true,
+      }),
+    ).rejects.toThrow();
+    const afterReviseFail = (await repository.get(ready.id))!;
+    const keptQuiz = afterReviseFail.scenes.find((s) => s.type === "quiz");
+    expect(keptQuiz?.type === "quiz" && keptQuiz.content.questions).toHaveLength(3);
+
+    // 原计划本来就是 3 题时，即使通过 2 题也不能缩减到 2 题
+    const threeBase = createFixtureCourse("3题底线", 4);
+    const threePlan = getCourseAssessmentPlan(threeBase)!;
+    const threeQuizOutline = threeBase.outlines.find((o) => o.type === "quiz")!;
+    threeQuizOutline.assessmentPlan = { ...threePlan, slots: makePlanSlots(threePlan.kcs, threePlan.points, 3) };
+    let threeCourse = await repository.create(threeBase);
+    for (const outline of threeCourse.outlines) {
+      if (outline.type !== "quiz") {
+        threeCourse = await new SceneGenerationService(repository, mockSlides).generate(threeCourse.id, outline.id, threeCourse.revision, `t-${outline.order}`);
+      }
+    }
+    const threeBadName = threePlan.points.find((p) => p.id === threeQuizOutline.assessmentPlan!.slots[0])!.name;
+    await expect(
+      new SceneGenerationService(repository, {
+        async generateText(input) {
+          if (input.systemPrompt.includes("独立解答")) {
+            const parsed = JSON.parse(input.userPrompt.slice(input.userPrompt.indexOf("\n题目：") + 4)) as Array<{ prompt: string }>;
+            return {
+              provider: "deepseek",
+              model: "fixture",
+              text: JSON.stringify({ answers: parsed.map((item) => (item.prompt.includes("顽固") ? [1] : [0])), issues: parsed.map(() => "") }),
+            };
+          }
+          const match = input.userPrompt.match(/\n任务 JSON：(\[[\s\S]*?\])\n要求：/);
+          const tasks = JSON.parse(match![1]) as Array<{ name: string }>;
+          return {
+            provider: "deepseek",
+            model: "fixture",
+            text: JSON.stringify({
+              questions: tasks.map((t, idx) => qItem(`${t.name === threeBadName ? "顽固" : "正常"}-${Date.now()}-${idx}`)),
+            }),
+          };
+        },
+      }).generate(threeCourse.id, threeQuizOutline.id, threeCourse.revision, "three-floor"),
+    ).rejects.toThrow();
   });
 });

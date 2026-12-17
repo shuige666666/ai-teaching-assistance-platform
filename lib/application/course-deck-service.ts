@@ -1,12 +1,19 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AgentApplicationError } from "@/lib/agent/contracts";
+import { findQuizOutline, getCourseAssessmentPlan } from "@/lib/domain/assessment";
 import { CourseSchema, type Course } from "@/lib/domain/schemas";
 import { CourseConflictError, type CourseRepository } from "@/lib/repository/course-repository";
 
 export const EditDeckInputSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("rename"), sceneId: z.string().min(1), expectedRevision: z.number().int().nonnegative(), title: z.string().trim().min(1).max(80) }).strict(),
   z.object({ operation: z.literal("move"), sceneId: z.string().min(1), expectedRevision: z.number().int().nonnegative(), toPosition: z.number().int().positive() }).strict(),
-  z.object({ operation: z.literal("delete"), sceneId: z.string().min(1), expectedRevision: z.number().int().nonnegative() }).strict(),
+  z.object({
+    operation: z.literal("delete"),
+    sceneId: z.string().min(1),
+    expectedRevision: z.number().int().nonnegative(),
+    replacementOutlineId: z.string().min(1).optional(),
+  }).strict(),
 ]);
 export type EditDeckInput = z.infer<typeof EditDeckInputSchema>;
 
@@ -20,6 +27,7 @@ export type PreparedDeckDelete = {
   title: string;
   position: number;
   summary: string;
+  replacementOutlineId?: string;
 };
 
 export type CourseDeckResult = {
@@ -71,6 +79,90 @@ function reorderCourse(course: Course, outlineIds: string[]): Course {
   return CourseSchema.parse({ ...course, outlines, scenes, sceneProgress });
 }
 
+function applyDeleteWithPointRebinding(
+  course: Course,
+  targetSceneId: string,
+  targetOutlineId: string,
+  position: number,
+  replacementOutlineId?: string,
+): { reduced: Course; affectedPointNames: string[] } {
+  const remainingOutlines = course.outlines.filter((item) => item.id !== targetOutlineId);
+  const remainingIds = remainingOutlines.map((item) => item.id);
+  const remainingTeachingIds = new Set(remainingOutlines.filter((item) => item.type !== "quiz").map((item) => item.id));
+
+  const plan = getCourseAssessmentPlan(course);
+  const referencedPoints = plan ? plan.points.filter((pt) => pt.outlineId === targetOutlineId) : [];
+
+  if (referencedPoints.length > 0 && !replacementOutlineId) {
+    const refPointIds = new Set(referencedPoints.map((p) => p.id));
+    const affectedSlots = plan
+      ? plan.slots.map((id, idx) => (refPointIds.has(id) ? idx + 1 : -1)).filter((idx) => idx > 0)
+      : [];
+    const slotNote = affectedSlots.length ? `（影响末测第 ${affectedSlots.join("、")} 题）` : "";
+    throw new AgentApplicationError(
+      "INVALID_COURSE_STATE",
+      `第 ${position} 页被以下考点引用：${referencedPoints.map((p) => p.name).join("、")}${slotNote}。请提供替代教学页 replacementOutlineId 后再删除`,
+      409,
+    );
+  }
+
+  if (replacementOutlineId && !remainingTeachingIds.has(replacementOutlineId)) {
+    throw new AgentApplicationError("INVALID_ARGUMENT", "替代教学页必须是删除后仍保留的有效非测验页面");
+  }
+
+  const nextMapVersion = referencedPoints.length > 0 ? randomUUID() : plan?.mapVersion;
+  const quizOutlineId = findQuizOutline(course.outlines)?.id;
+  const updatedOutlines = remainingOutlines.map((item) => {
+    if (item.id !== quizOutlineId || !item.assessmentPlan || referencedPoints.length === 0 || !replacementOutlineId) {
+      return item;
+    }
+    return {
+      ...item,
+      assessmentPlan: {
+        ...item.assessmentPlan,
+        mapVersion: nextMapVersion!,
+        points: item.assessmentPlan.points.map((pt) =>
+          pt.outlineId === targetOutlineId ? { ...pt, outlineId: replacementOutlineId } : pt,
+        ),
+      },
+    };
+  });
+
+  const updatedScenes = course.scenes
+    .filter((item) => item.id !== targetSceneId)
+    .map((item) => {
+      if (item.type !== "quiz" || referencedPoints.length === 0 || !replacementOutlineId) return item;
+      return {
+        ...item,
+        content: {
+          ...item.content,
+          questions: item.content.questions.map((q) => ({
+            ...q,
+            task: {
+              ...q.task,
+              mapVersion: nextMapVersion!,
+              point: q.task.point.outlineId === targetOutlineId
+                ? { ...q.task.point, outlineId: replacementOutlineId }
+                : q.task.point,
+            },
+          })),
+        },
+      };
+    });
+
+  const reduced = reorderCourse(
+    {
+      ...course,
+      requestedSceneCount: course.requestedSceneCount - 1,
+      outlines: updatedOutlines,
+      scenes: updatedScenes,
+      sceneProgress: course.sceneProgress.filter((item) => item.outlineId !== targetOutlineId),
+    },
+    remainingIds,
+  );
+  return { reduced, affectedPointNames: referencedPoints.map((p) => p.name) };
+}
+
 export class CourseDeckService {
   constructor(private readonly repository: CourseRepository, private readonly now: () => number = Date.now) {}
 
@@ -96,7 +188,9 @@ export class CourseDeckService {
   async move(courseId: string, expectedRevision: number, sceneId: string, toPosition: number): Promise<CourseDeckResult> {
     const current = requireEditableCourse(await this.repository.get(courseId), expectedRevision);
     const { outline, position } = sceneContext(current, sceneId);
-    if (current.schemaVersion===6 && position !== toPosition && (outline.type==="quiz" || toPosition===current.outlines.length)) throw new AgentApplicationError("INVALID_ARGUMENT","课程测验须保留在最后一页");
+    if (position !== toPosition && (outline.type === "quiz" || toPosition === current.outlines.length)) {
+      throw new AgentApplicationError("INVALID_ARGUMENT", "课程测验须保留在最后一页");
+    }
     if (toPosition < 1 || toPosition > current.outlines.length) throw new AgentApplicationError("INVALID_ARGUMENT", `目标页码必须在 1～${current.outlines.length} 之间`);
     if (toPosition === position) {
       return { operation: "move", changed: false, beforeRevision: current.revision, afterRevision: current.revision, sceneId, outlineId: outline.id, beforePosition: position, afterPosition: position, beforeTitle: outline.title, afterTitle: outline.title };
@@ -109,45 +203,38 @@ export class CourseDeckService {
     return { operation: "move", changed: true, beforeRevision: current.revision, afterRevision: saved.revision, sceneId, outlineId: outline.id, beforePosition: position, afterPosition: toPosition, beforeTitle: outline.title, afterTitle: outline.title };
   }
 
-  /** 先冻结稳定身份和版本，交给 Agent confirmation 卡等待用户确认。 */
-  async prepareDelete(courseId: string, expectedRevision: number, sceneId: string): Promise<PreparedDeckDelete> {
+  /** 先冻结稳定身份和版本，检查是否存在考点引用悬空，再交给 Agent confirmation 卡等待用户确认。 */
+  async prepareDelete(courseId: string, expectedRevision: number, sceneId: string, replacementOutlineId?: string): Promise<PreparedDeckDelete> {
     const current = requireEditableCourse(await this.repository.get(courseId), expectedRevision);
     const { scene, outline, position } = sceneContext(current, sceneId);
     if (current.outlines.length <= 4) throw new AgentApplicationError("INVALID_COURSE_STATE", "课程至少保留 4 个页面，不能删除当前页", 409);
-    const remainingIds = current.outlines.filter((item) => item.id !== outline.id).map((item) => item.id);
-    if (current.schemaVersion===6 && scene.type==="quiz") throw new AgentApplicationError("INVALID_ARGUMENT","不能删除唯一的课程测验");
-    // 删除前先验证候选课程的结构约束，但不把候选半成品保存到数据库。
-    const reduced = {
-      ...current,
-      requestedSceneCount: current.requestedSceneCount - 1,
-      outlines: current.outlines.filter((item) => item.id !== outline.id),
-      scenes: current.scenes.filter((item) => item.id !== scene.id),
-      sceneProgress: current.sceneProgress.filter((item) => item.outlineId !== outline.id),
-    };
-    CourseSchema.parse(reorderCourse(reduced, remainingIds));
+    if (scene.type === "quiz") throw new AgentApplicationError("INVALID_ARGUMENT", "不能删除唯一的课程测验");
+    const { affectedPointNames } = applyDeleteWithPointRebinding(current, scene.id, outline.id, position, replacementOutlineId);
+    const rebindNote = affectedPointNames.length ? `，并将考点（${affectedPointNames.join("、")}）迁移至替代教学页` : "";
     return {
-      kind: "delete", courseId, baseRevision: current.revision, sceneId: scene.id, outlineId: outline.id,
-      sceneType: scene.type, title: outline.title, position,
-      summary: `删除第 ${position} 页《${outline.title}》${scene.type === "quiz" ? "，同时清理本页旧作答记录" : ""}`,
+      kind: "delete",
+      courseId,
+      baseRevision: current.revision,
+      sceneId: scene.id,
+      outlineId: outline.id,
+      sceneType: scene.type,
+      title: outline.title,
+      position,
+      replacementOutlineId,
+      summary: `删除第 ${position} 页《${outline.title}》${rebindNote}`,
     };
   }
 
-  /** 在确认后重新读取并删除目标页，quiz 作答清理与课程保存共用一个事务。 */
+  /** 在确认后重新读取并删除目标页，原子更新考点来源和清单版本。 */
   async commitDelete(prepared: PreparedDeckDelete): Promise<CourseDeckResult> {
     const current = requireEditableCourse(await this.repository.get(prepared.courseId), prepared.baseRevision);
     const { scene, outline, position } = sceneContext(current, prepared.sceneId);
     if (scene.outlineId !== prepared.outlineId || scene.type !== prepared.sceneType) throw new AgentApplicationError("INVALID_ARGUMENT", "确认目标与当前页面身份不一致");
     if (current.outlines.length <= 4) throw new AgentApplicationError("INVALID_COURSE_STATE", "课程至少保留 4 个页面，不能删除当前页", 409);
-    const remainingIds = current.outlines.filter((item) => item.id !== outline.id).map((item) => item.id);
-    const candidate = reorderCourse({
-      ...current,
-      requestedSceneCount: current.requestedSceneCount - 1,
-      outlines: current.outlines.filter((item) => item.id !== outline.id),
-      scenes: current.scenes.filter((item) => item.id !== scene.id),
-      sceneProgress: current.sceneProgress.filter((item) => item.outlineId !== outline.id),
-      updatedAt: this.now(),
-    }, remainingIds);
-    const saved = await this.repository.save(candidate, current.revision, scene.type === "quiz" ? { clearQuizAttemptsForSceneId: scene.id } : undefined);
+    if (scene.type === "quiz") throw new AgentApplicationError("INVALID_ARGUMENT", "不能删除唯一的课程测验");
+    const { reduced } = applyDeleteWithPointRebinding(current, scene.id, outline.id, position, prepared.replacementOutlineId);
+    const candidate = CourseSchema.parse({ ...reduced, updatedAt: this.now() });
+    const saved = await this.repository.save(candidate, current.revision);
     return { operation: "delete", changed: true, beforeRevision: current.revision, afterRevision: saved.revision, sceneId: scene.id, outlineId: outline.id, beforePosition: position, afterPosition: Math.min(position, saved.outlines.length), beforeTitle: outline.title, afterTitle: "", removedSceneIds: [scene.id] };
   }
 }

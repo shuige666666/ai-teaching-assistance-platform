@@ -3,10 +3,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { createAIAdapter } from "@/lib/ai/factory";
 import { createCourseDraft } from "@/lib/domain/fixture";
-import { coursePoints, makePlan, planTasks } from "@/lib/domain/assessment";
+import { allocatePracticeTasks, buildFallbackPlan, planTasksFromSlots } from "@/lib/domain/assessment";
 import { generateQuestions, QUESTION_VERSION } from "@/lib/generation/question-batch";
-import { buildQuizUserPrompt, QUIZ_SYSTEM_PROMPT } from "@/lib/generation/prompts/scene-quiz.v2";
-import { parseSceneResponse, validateSceneOutput } from "@/lib/generation/scene-schema";
 import type { Course } from "@/lib/domain/schemas";
 
 const dir = "eval/runs/quiz45";
@@ -17,12 +15,13 @@ function geography(): Course {
 }
 
 /** 每组单独保存初稿、复核和最终题目，已有结果直接复用。 */
-async function run(course: Course, name: string, count: number, mode: "legacy"|"final"|"practice", history: string[] = []) {
+async function run(course: Course, name: string, count: number, mode: "final"|"practice", history: string[] = []) {
   const path = dir + "/" + name + ".json";
   if (existsSync(path)) return read(path);
   const { adapter, sceneTimeoutMs } = createAIAdapter();
   const calls: object[] = [];
-  const tasks = planTasks(makePlan(coursePoints(course.outlines), count));
+  const plan = buildFallbackPlan(course.outlines, Math.min(5, Math.max(3, count)));
+  const tasks = mode === "practice" ? allocatePracticeTasks(plan, { kind: "all" }, count) : planTasksFromSlots(plan, plan.slots);
   const questions: unknown[] = [];
   let signal = AbortSignal.timeout(sceneTimeoutMs);
   const call = async (systemPrompt:string,userPrompt:string,repair=false) => {
@@ -39,27 +38,20 @@ async function run(course: Course, name: string, count: number, mode: "legacy"|"
   };
   let error;
   try {
-    if (mode === "legacy") {
-      const o = course.outlines.findLast(o=>o.type==="quiz")!;
-      const draft = await call(QUIZ_SYSTEM_PROMPT+"\n本场恰好生成3题。",buildQuizUserPrompt(course,o,course.scenes.find(s=>s.order===o.order-1)?.summary));
-      const out = validateSceneOutput(parseSceneResponse(draft.text,o),o);
-      if (out.type==="quiz") questions.push(...out.content.questions);
-    } else {
-      const size = count<=5?count:Math.ceil(count/2);
-      const avoid = [...history];
-      for(let i=0;i<count;i+=size){
-        signal=AbortSignal.timeout(sceneTimeoutMs);
-        const batch=await generateQuestions(course,tasks.slice(i,i+size),call,{practice:mode==="practice",avoid});
-        questions.push(...batch);
-        avoid.push(...batch.map(q=>q.prompt));
-      }
+    const size = count<=5?count:Math.ceil(count/2);
+    const avoid = [...history];
+    for(let i=0;i<count;i+=size){
+      signal=AbortSignal.timeout(sceneTimeoutMs);
+      const batch=await generateQuestions(course,tasks.slice(i,i+size),call,{practice:mode==="practice",avoid});
+      questions.push(...batch);
+      avoid.push(...batch.map(q=>q.prompt));
     }
   } catch(e) {
     error=e instanceof Error?e.message:"生成失败";
     if(!calls.length) throw e;
   }
   const row={name,topic:course.topic,mode,count,tasks,calls,questions,error,history,
-    version:mode==="legacy"?"scene-quiz.v2":QUESTION_VERSION};
+    version:QUESTION_VERSION};
   writeFileSync(path, JSON.stringify(row,null,2));
   console.log(name, calls.length, questions.length,error??"ok");
   return row;
@@ -114,8 +106,8 @@ test("DeepSeek 真实测验评测", async()=>{
   }
   if(mode==="batch"){
     const list=courses();
-    const jobs=list.flatMap((course,i)=>[1,2].flatMap(n=>(["legacy","final"] as const).map(m=>
-      ()=>run(course,[i,n,m==="legacy"?m:tag].join("-"),3,m))));
+    const jobs=list.flatMap((course,i)=>[1,2].map(n=>
+      ()=>run(course,[i,n,tag].join("-"),3,"final")));
     await Promise.all(Array.from({length:3},async()=>{while(jobs.length)await jobs.shift()!();}));
     return;
   }

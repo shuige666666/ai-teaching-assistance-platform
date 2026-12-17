@@ -4,7 +4,7 @@ import { CanvasSlideContentSchema } from "./slide-schemas";
 import { WidgetTypeSchema } from "@/lib/interactive/widget-types";
 import { MAX_SCENE_SOURCE_BLOCKS } from "@/lib/materials/types";
 
-export const CURRENT_SCHEMA_VERSION = 6 as const;
+export const CURRENT_SCHEMA_VERSION = 7 as const;
 
 export const CourseBriefSchema = z.object({
   audience: z.string().trim().min(1).max(120),
@@ -104,8 +104,8 @@ export const QuizQuestionSchema = z
     type: z.enum(["single_choice", "multiple_choice"]),
     prompt: z.string().trim().min(1).max(300),
     options: z.array(QuizOptionSchema).min(2).max(4),
-    itemId: z.string().optional(),
-    task: TaskSchema.optional(),
+    itemId: z.string().min(1),
+    task: TaskSchema,
     correctOptionIds: z.array(z.string().min(1)).min(1).max(4),
     explanation: z.string().trim().min(1).max(500),
   }).strict()
@@ -124,7 +124,7 @@ export const QuizQuestionSchema = z
   });
 export const QuizContentSchema = z.object({
   type: z.literal("quiz"),
-  questions: z.array(QuizQuestionSchema).min(1).max(5),
+  questions: z.array(QuizQuestionSchema).min(3).max(5),
 }).strict();
 
 export const InteractiveFallbackSchema = z.object({
@@ -197,7 +197,7 @@ export const SceneProgressSchema = z.object({
 
 export const CourseSchema = z
   .object({
-    schemaVersion: z.union([z.literal(5), z.literal(CURRENT_SCHEMA_VERSION)]),
+    schemaVersion: z.literal(CURRENT_SCHEMA_VERSION),
     id: z.string().min(1),
     topic: z.string().trim().min(2).max(500),
     title: z.string().trim().min(1).max(120),
@@ -250,14 +250,13 @@ export const CourseSchema = z
       if (course.outlines.length !== course.requestedSceneCount)
         context.addIssue({ code: "custom", message: "当前状态要求大纲数量与请求数量一致" });
       const quizCount = course.outlines.filter((outline) => outline.type === "quiz").length;
-      if (quizCount < 1 || quizCount > 2 || course.outlines[0]?.type === "quiz")
-        context.addIssue({ code: "custom", message: "课程必须包含 1～2 个且非首场景的测验" });
-      // 旧课沿用原页序。新课只允许最后一个场景承载整卷。
-      if (course.schemaVersion === 6) {
-        const last = course.outlines.at(-1);
-        if (quizCount !== 1 || last?.type !== "quiz" || last.role !== "assessment" || !last.assessmentPlan) {
-          context.addIssue({code:"custom",message:"最后一页必须是唯一的课程测验，且已经分配考点"});
-        }
+      const last = course.outlines.at(-1);
+      if (quizCount !== 1 || last?.type !== "quiz" || last.role !== "assessment" || !last.assessmentPlan) {
+        context.addIssue({ code: "custom", message: "最后一页必须是唯一的课程测验，且已经分配知识点和考点" });
+      }
+      const teachingOutlineIds = new Set(course.outlines.filter((outline) => outline.type !== "quiz").map((outline) => outline.id));
+      if (last?.assessmentPlan?.points.some((point) => !teachingOutlineIds.has(point.outlineId))) {
+        context.addIssue({ code: "custom", path: ["outlines"], message: "细分考点的来源页必须是本课有效教学页" });
       }
       const interactiveCount = course.outlines.filter((outline) => outline.type === "interactive").length;
       const maxInteractive = course.requestedSceneCount === 4 ? 1 : course.requestedSceneCount <= 6 ? 2 : 3;
@@ -272,8 +271,11 @@ export const CourseSchema = z
       if (course.outlines.filter((outline) => outline.type === "slide").length < 2)
         context.addIssue({ code: "custom", message: "课程至少需要 2 个讲解幻灯片" });
       for (const outline of course.outlines) {
-        if (outline.type === "quiz" && !["assessment", "practice"].includes(outline.role)) {
-          context.addIssue({ code: "custom", path: ["outlines"], message: "quiz 大纲必须使用 assessment 或 practice 角色" });
+        if (outline.type === "quiz" && outline.role !== "assessment") {
+          context.addIssue({ code: "custom", path: ["outlines"], message: "quiz 大纲必须使用 assessment 角色" });
+        }
+        if (outline.type !== "quiz" && outline.assessmentPlan !== undefined) {
+          context.addIssue({ code: "custom", path: ["outlines"], message: "只有 quiz 大纲可以携带 assessmentPlan" });
         }
         if (outline.type === "slide" && outline.role === "assessment") {
           context.addIssue({ code: "custom", path: ["outlines"], message: "slide 大纲不能使用 assessment 角色" });
@@ -347,14 +349,27 @@ export const CourseSchema = z
             context.addIssue({ code: "custom", message: "代码元素内的行 ID 必须唯一" });
         }
       } else if (scene.type === "quiz") {
-        const plan = course.outlines.at(-1)?.assessmentPlan;
+        const plan = course.outlines.find((item) => item.type === "quiz")?.assessmentPlan;
+        const planPoints = new Map(plan?.points.map((point) => [point.id, point]) ?? []);
         const questions = scene.content.questions;
-        if (course.schemaVersion === 6 && (!plan || questions.length !== plan.slots.length ||
-          questions.some((q,i) => q.task?.point.id !== plan.slots[i]) ||
-          new Set(questions.map(q=>q.prompt.trim())).size !== questions.length)) {
-          context.addIssue({code:"custom",message:"末测题数、考点须与计划一致且题干不能重复"});
+        if (
+          !plan ||
+          questions.length !== plan.slots.length ||
+          questions.some((q, i) => {
+            const planPoint = planPoints.get(plan.slots[i]);
+            return (
+              !planPoint ||
+              q.task.point.id !== planPoint.id ||
+              q.task.point.kcId !== planPoint.kcId ||
+              q.task.point.outlineId !== planPoint.outlineId ||
+              q.task.kc.id !== planPoint.kcId ||
+              q.task.mapVersion !== plan.mapVersion
+            );
+          }) ||
+          new Set(questions.map((q) => q.prompt.trim())).size !== questions.length
+        ) {
+          context.addIssue({ code: "custom", message: "末测题数、知识点、考点版本须与计划一致且题干不能重复" });
         }
-        if (course.schemaVersion === 5 && questions.length > 3) context.addIssue({code:"custom",message:"旧课每场最多三题"});
         const questionIds = scene.content.questions.map((question) => question.id);
         if (new Set(questionIds).size !== questionIds.length)
           context.addIssue({ code: "custom", message: "测验 Question ID 必须唯一" });

@@ -3,19 +3,17 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import {
-  Bot, ChevronLeft, ChevronRight, ListChecks, LogOut, Pause, Play, Presentation, Puzzle, RotateCcw, SquarePen,
+  Bot, ChevronLeft, ChevronRight, ListChecks, LogOut, Pause, Play, Presentation, Puzzle, RotateCcw,
   TriangleAlert, Volume2, VolumeX,
 } from "lucide-react";
 import { CourseAgentDrawer } from "@/components/agent/course-agent-drawer";
 import { Brand } from "@/components/layout/app-header";
-import {QuizWorkspace} from "./quiz-workspace";
-import { QuizEditDialog } from "@/components/course/quiz-edit-dialog";
+import { QuizWorkspace } from "./quiz-workspace";
 import { ExportButton } from "@/components/export/export-button";
 import { SceneRenderer } from "@/components/renderers/scene-renderer";
 import { SceneMaterialSources } from "./scene-material-sources";
 import { NarrationSegments } from "./narration-segments";
-import type { EditableQuizQuestion } from "@/lib/domain/quiz-edit";
-import type { Course } from "@/lib/domain/schemas";
+import type { LearnerCourse } from "@/lib/domain/learner-course";
 import { isBrowserSpeechAvailable } from "@/lib/playback/speech-adapters";
 import { usePlaybackController } from "@/lib/playback/use-playback-controller";
 import type { AgentCourseUpdate } from "@/lib/agent/contracts";
@@ -42,7 +40,7 @@ const sceneTypes = {
   interactive: { label: "互动", icon: Puzzle },
 } as const;
 
-export function ClassroomRuntime({ course: initialCourse, initialIndex=0 }: { course: Course; initialIndex?: number }) {
+export function ClassroomRuntime({ course: initialCourse, initialIndex = 0 }: { course: LearnerCourse; initialIndex?: number }) {
   const [course, setCourse] = useState(initialCourse);
   const [agentOpen, setAgentOpen] = useState(false);
   const [agentDraft, setAgentDraft] = useState("");
@@ -52,7 +50,7 @@ export function ClassroomRuntime({ course: initialCourse, initialIndex=0 }: { co
   const narrationPanelWidthLoaded = useRef(false);
   const narrationResize = useRef<{ pointerId: number; startX: number; startWidth: number; cursor: string; userSelect: string } | null>(null);
   const [regenerating, setRegenerating] = useState(false);
-  const [quizEditorOpen, setQuizEditorOpen] = useState(false);
+  const [returnToSheetId, setReturnToSheetId] = useState<string | null>(null);
   const regenerationRequest = useRef<AbortController | null>(null);
   const [sceneIndex, setSceneIndex] = useState(initialIndex);
   const sceneRailRef = useRef<HTMLElement>(null);
@@ -65,7 +63,10 @@ export function ClassroomRuntime({ course: initialCourse, initialIndex=0 }: { co
   const playback = usePlaybackController(scene, browserSpeechEnabled, continuousPlay);
   const speech = scene.actions.find((action) => action.type === "speech");
   const courseProgress = ((sceneIndex + playback.progress / 100) / course.scenes.length) * 100;
-  const finalPlan=course.schemaVersion===6 && scene.type==="quiz"?course.outlines.at(-1)?.assessmentPlan:undefined;
+  const finalQuiz = scene.type === "quiz" ? scene : undefined;
+  const finalOutline = finalQuiz ? course.outlines.find((item) => item.id === finalQuiz.outlineId) : undefined;
+  const finalQuestionCount = finalQuiz?.content.questionCount ?? finalOutline?.assessmentPlan?.questionCount;
+  const quizSceneIndex = course.scenes.findIndex((item) => item.type === "quiz");
   const isPartialPreview = course.status !== "ready" || course.scenes.length < course.requestedSceneCount;
 
   // 离开课堂时取消请求，避免迟到响应写入已离开的页面。
@@ -155,7 +156,7 @@ export function ClassroomRuntime({ course: initialCourse, initialIndex=0 }: { co
           runtimeError: runtimeError?.slice(0, 500),
         }),
       });
-      const payload = await response.json() as { data?: { course: Course }; error?: { code?: string; message?: string; requestId?: string } };
+      const payload = await response.json() as { data?: { course: LearnerCourse }; error?: { code?: string; message?: string; requestId?: string } };
       if (!response.ok || !payload.data?.course) {
         throw new Error(`${payload.error?.code ?? "REGENERATION_FAILED"}：${payload.error?.message ?? "重新生成失败"}${payload.error?.requestId ? `（请求 ${payload.error.requestId}）` : ""}`);
       }
@@ -166,7 +167,7 @@ export function ClassroomRuntime({ course: initialCourse, initialIndex=0 }: { co
       // 读取失败不覆盖主错误；取消后服务端也可能仍在清理租约，下一次请求仍有版本保护。
       try {
         const refreshed = await fetch(`/api/courses/${course.id}`, { signal: AbortSignal.timeout(5000) });
-        const payload = await refreshed.json() as { course?: Course };
+        const payload = await refreshed.json() as { course?: LearnerCourse };
         if (refreshed.ok && payload.course) setCourse(payload.course);
       } catch { /* 保留本地旧课程，提示用户刷新核对。 */ }
       throw new Error(controller.signal.aborted ? "已取消本次等待，请刷新核对状态后再试。原内容不会在新结果提交前被删除。" : `${error instanceof Error ? error.message : "重新生成失败"}。未成功提交的新结果不会替换原场景。`);
@@ -174,22 +175,6 @@ export function ClassroomRuntime({ course: initialCourse, initialIndex=0 }: { co
       regenerationRequest.current = null;
       setRegenerating(false);
     }
-  }
-
-  /** 手动题目编辑不调用模型，服务端生成新 ID 并原子清理旧作答。 */
-  async function saveQuizQuestions(questions: EditableQuizQuestion[]) {
-    if (scene.type !== "quiz") throw new Error("当前场景不是测验");
-    const response = await fetch(`/api/courses/${course.id}/scenes/${scene.outlineId}/quiz`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ expectedRevision: course.revision, confirmQuizAttemptDeletion: true, questions }),
-    });
-    const payload = await response.json() as { data?: { course: Course }; error?: { code?: string; message?: string; requestId?: string } };
-    if (!response.ok || !payload.data?.course) {
-      throw new Error(`${payload.error?.code ?? "QUIZ_EDIT_FAILED"}：${payload.error?.message ?? "题目保存失败"}${payload.error?.requestId ? `（请求 ${payload.error.requestId}）` : ""}`);
-    }
-    setQuizEditorOpen(false);
-    window.location.reload();
   }
 
   useEffect(() => {
@@ -250,7 +235,7 @@ export function ClassroomRuntime({ course: initialCourse, initialIndex=0 }: { co
     const previousScene = course.scenes[sceneIndex];
     const previousIndex = sceneIndex;
     const response = await fetch(`/api/courses/${course.id}`, { cache: "no-store" });
-    const payload = await response.json() as { course?: Course; error?: { message?: string } };
+    const payload = await response.json() as { course?: LearnerCourse; error?: { message?: string } };
     if (!response.ok || !payload.course) throw new Error(payload.error?.message ?? "课程已保存，但课堂刷新失败");
     const replacement = previousScene && update.sceneReplacements?.find((item) => item.oldSceneId === previousScene.id);
     const preferredId = replacement?.newSceneId ?? (previousScene && !update.removedSceneIds?.includes(previousScene.id) ? previousScene.id : undefined);
@@ -262,20 +247,6 @@ export function ClassroomRuntime({ course: initialCourse, initialIndex=0 }: { co
       const outlineIndex = payload.course.scenes.findIndex((item) => item.outlineId === replacement.outlineId);
       setSceneIndex(outlineIndex >= 0 ? outlineIndex : Math.min(previousIndex, payload.course.scenes.length - 1));
     } else setSceneIndex(Math.min(previousIndex, Math.max(0, payload.course.scenes.length - 1)));
-  }
-
-  /** 只提交题目和选择项；正确答案由服务端从当前 Course 读取并计算。 */
-  async function submitQuiz(questionId: string, selectedOptionIds: string[]) {
-    // 6. 把用户选择的选项发送给服务端判分并保存。
-    const response = await fetch(`/api/courses/${course.id}/quiz-attempts`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sceneId: scene.id, questionId, selectedOptionIds }),
-    });
-    const payload = await response.json() as { attempt?: { correct: boolean }; error?: { message?: string } };
-    // 7. 保存成功后，把服务端判分结果交给测验组件。
-    if (!response.ok || !payload.attempt) throw new Error(payload.error?.message ?? "作答记录保存失败，请重试");
-    return { correct: payload.attempt.correct };
   }
 
   function primaryControl() {
@@ -290,7 +261,7 @@ export function ClassroomRuntime({ course: initialCourse, initialIndex=0 }: { co
 
   return (
     <main
-      className={`classroom-shell${agentOpen ? " classroom-shell--agent-open" : ""}`}
+      className={`classroom-shell${agentOpen && !finalQuiz ? " classroom-shell--agent-open" : ""}`}
       style={{ "--agent-drawer-width": `${agentDrawerWidth}px`, "--narration-panel-width": `${narrationPanelWidth}px` } as CSSProperties}
     >
       <header className="classroom-header">
@@ -300,7 +271,7 @@ export function ClassroomRuntime({ course: initialCourse, initialIndex=0 }: { co
           <small>REV.{course.revision} · {(course.scenes[0]?.generation.provider ?? "unknown").toUpperCase()}{isPartialPreview ? " · PARTIAL PREVIEW" : ""}</small>
         </div>
         <div className="classroom-actions">
-          {!finalPlan && <button
+          {!finalQuiz && <button
             className={`classroom-agent-switch${agentOpen ? " is-active" : ""}`}
             type="button"
             role="switch"
@@ -313,7 +284,7 @@ export function ClassroomRuntime({ course: initialCourse, initialIndex=0 }: { co
             <span className="classroom-agent-switch__label">智能对话</span>
             <span className="classroom-agent-switch__track" aria-hidden="true"><i /></span>
           </button>}
-          {!finalPlan&&<SceneMaterialSources key={scene.id} scene={scene} />}
+          {!finalQuiz && <SceneMaterialSources key={scene.id} scene={scene} />}
           <ExportButton course={course} />
           <Link className="toolbar-button exit-link" href={`/generation/${course.id}`} title="返回课程制作页"><LogOut aria-hidden="true" /><span className="toolbar-button__label">退出课堂</span></Link>
         </div>
@@ -338,11 +309,38 @@ export function ClassroomRuntime({ course: initialCourse, initialIndex=0 }: { co
           })}
         </nav>
 
-        {finalPlan ? <QuizWorkspace courseId={course.id} key={scene.id} finalCount={finalPlan.slots.length} points={finalPlan.points} onFinish={playback.completeLearner} onReview={id=>{
-          const i=course.scenes.findIndex(s=>s.outlineId===id);
-          if(i>=0)moveTo(i);
-        }}/> : <>
+        {scene.type === "quiz" ? (
+          <QuizWorkspace
+            courseId={course.id}
+            key={scene.id}
+            finalCount={finalQuestionCount}
+            initialSheetId={returnToSheetId ?? undefined}
+            onFinish={() => {
+              setReturnToSheetId(null);
+              playback.completeLearner();
+            }}
+            onReview={(outlineId, sheetId) => {
+              setReturnToSheetId(sheetId);
+              const targetIndex = course.scenes.findIndex((item) => item.outlineId === outlineId);
+              if (targetIndex >= 0) moveTo(targetIndex);
+            }}
+          />
+        ) : (
+        <>
         <section className={`classroom-stage${scene.type === "slide" ? " classroom-stage--slide" : scene.type === "interactive" ? " classroom-stage--interactive" : ""}`}>
+          {returnToSheetId && quizSceneIndex >= 0 ? (
+            <div className="return-quiz-bar" role="status">
+              <span>正在回看测验关联讲解</span>
+              <div className="sheet-actions">
+                <button type="button" className="btn btn--soft btn--sm" onClick={() => moveTo(quizSceneIndex)}>
+                  返回本次解析
+                </button>
+                <button type="button" className="btn btn--ghost btn--sm" onClick={() => setReturnToSheetId(null)}>
+                  关闭
+                </button>
+              </div>
+            </div>
+          ) : null}
           {isPartialPreview ? (
             <div className="partial-course-notice" role="status">
               <TriangleAlert aria-hidden="true" />
@@ -354,16 +352,10 @@ export function ClassroomRuntime({ course: initialCourse, initialIndex=0 }: { co
               <Link className="btn btn--secondary btn--sm" href={`/generation/${course.id}`}>返回制作页</Link>
             </div>
           ) : null}
-          {scene.type === "quiz" ? (
-            <div className="scene-heading"><div><p className="eyebrow">{scene.type.toUpperCase()} · SCENE {pad(scene.order)}</p><h1>{scene.title}</h1></div><span>{pad(scene.order)} / {pad(course.requestedSceneCount)}</span></div>
-          ) : null}
           <SceneRenderer
             scene={scene}
             sceneCount={course.requestedSceneCount}
             focusElementIds={playback.focusElementIds}
-            quizSessionId={playback.state.runId}
-            onQuizSubmit={submitQuiz}
-            onQuizCompleted={playback.completeLearner}
             onInteractiveCompleted={playback.completeLearner}
             onInteractiveRegenerate={(runtimeError) => regenerateInteractiveScene(runtimeError)}
             onCancelRegeneration={() => regenerationRequest.current?.abort()}
@@ -413,15 +405,12 @@ export function ClassroomRuntime({ course: initialCourse, initialIndex=0 }: { co
               onSelect={(actionIndex, play) => { setContinuousPlay(false); playback.seekToAction(actionIndex, play); }}
             />
           ) : <blockquote tabIndex={0} aria-label="当前场景讲解文本，可上下滚动">{speech?.type === "speech" ? speech.text : "当前场景没有讲解动作。"}</blockquote>}
-          {scene.type === "quiz" ? <button className="btn btn--secondary btn--block scene-quiz-edit-toggle" type="button" disabled={regenerating} onClick={() => setQuizEditorOpen(true)}><SquarePen aria-hidden="true" />手动调整题目</button> : null}
           {regenerating ? <p className="scene-regenerate-status" role="status"><span className="spinner" aria-hidden="true" />正在重新生成当前互动…</p> : null}
-        </aside></>}
+        </aside></>)}
       </div>
 
-      {quizEditorOpen && scene.type === "quiz" ? <QuizEditDialog scene={scene} onClose={() => setQuizEditorOpen(false)} onSave={saveQuizQuestions} /> : null}
-
       <CourseAgentDrawer
-        open={agentOpen&&!finalPlan}
+        open={agentOpen && !finalQuiz}
         courseId={course.id}
         courseTitle={course.title}
         courseRevision={course.revision}

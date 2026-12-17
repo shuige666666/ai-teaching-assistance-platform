@@ -83,7 +83,7 @@ describe("ready 单场景替换", () => {
     expect(RegenerateFailedInteractiveInputSchema.safeParse({ expectedRevision: 1, runtimeError: "failed", instruction: "偷带意见" }).success).toBe(false);
     expect(ReviseSceneInputSchema.safeParse({ expectedRevision: 1, instruction: "" }).success).toBe(false);
     expect(ReviseSceneInputSchema.safeParse({ expectedRevision: 1, instruction: "减少文字", runtimeError: "偷带错误" }).success).toBe(false);
-    expect(ReviseSceneInputSchema.parse({ expectedRevision: 1, instruction: "减少文字" }).confirmQuizAttemptDeletion).toBe(false);
+    expect(ReviseSceneInputSchema.parse({ expectedRevision: 1, instruction: "减少文字" }).confirmQuizUpdate).toBe(false);
   });
 
   it("slide 使用用户意见完整再生成，新版末测须确认后更新", async () => {
@@ -101,7 +101,7 @@ describe("ready 单场景替换", () => {
     const callsAfterSlide = vi.mocked(adapter.generateText).mock.calls.length;
     await expect(service.revise(course.id, quiz.outlineId, afterSlide.revision, "quiz-without-confirm", { instruction: "增加情境题" })).rejects.toThrow("请先确认更新本场测验");
     expect(vi.mocked(adapter.generateText)).toHaveBeenCalledTimes(callsAfterSlide);
-    const afterQuiz = await service.revise(course.id, quiz.outlineId, afterSlide.revision, "quiz-revision", { instruction: "增加一个情境判断题", confirmQuizAttemptDeletion: true });
+    const afterQuiz = await service.revise(course.id, quiz.outlineId, afterSlide.revision, "quiz-revision", { instruction: "增加一个情境判断题", confirmQuizUpdate: true });
     expect(afterQuiz.scenes.find((scene) => scene.outlineId === quiz.outlineId)).toMatchObject({ type: "quiz" });
     expect(afterQuiz.scenes.find((scene) => scene.outlineId === quiz.outlineId)?.id).not.toBe(quiz.id);
     expect(afterQuiz.scenes.filter((scene) => ![slide.outlineId, quiz.outlineId].includes(scene.outlineId))).toEqual(course.scenes.filter((scene) => ![slide.outlineId, quiz.outlineId].includes(scene.outlineId)));

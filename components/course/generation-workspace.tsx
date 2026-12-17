@@ -2,7 +2,8 @@
 
 import { AssessmentSettings } from "./assessment-plan";
 import { FinalEditor } from "./final-editor";
-import {coursePoints,makePlan} from "@/lib/domain/assessment";
+import { KnowledgeMapEditor } from "./knowledge-map-editor";
+import { findQuizOutline, getCourseAssessmentPlan, type AssessmentPlan } from "@/lib/domain/assessment";
 import { CourseMaterialsPanel } from "./course-materials-panel";
 import { LineListTextarea } from "./line-list-textarea";
 
@@ -14,7 +15,34 @@ import {
   MousePointerClick, Pencil, Play, Presentation, Puzzle, RotateCcw, Save, Sparkles, Target, TriangleAlert, WandSparkles, X,
 } from "lucide-react";
 import { AppHeader, Stepper, type StepState } from "@/components/layout/app-header";
-import type { Course, CourseBrief, CourseBriefField, SceneOutline } from "@/lib/domain/schemas";
+import type { LearnerCourse } from "@/lib/domain/learner-course";
+import type { Course, CourseBrief, CourseBriefField, Scene, SceneOutline } from "@/lib/domain/schemas";
+
+/** GET /api/courses/[courseId] 返回 LearnerCourse，同步状态时保留教师端完整大纲与末测题目字段。 */
+function mergeLearnerCourse(current: Course, latest: LearnerCourse): Course {
+  const prevOutlines = new Map(current.outlines.map((outline) => [outline.id, outline]));
+  const prevScenes = new Map(current.scenes.map((scene) => [scene.outlineId, scene]));
+  return {
+    ...latest,
+    outlines: latest.outlines.map((outline) => {
+      const prev = prevOutlines.get(outline.id);
+      const latestPlan =
+        outline.assessmentPlan && "kcs" in outline.assessmentPlan ? outline.assessmentPlan : undefined;
+      return {
+        ...outline,
+        keyPoints: outline.keyPoints ?? prev?.keyPoints ?? [],
+        misconceptions: prev?.misconceptions,
+        assessmentFocus: prev?.assessmentFocus,
+        assessmentPlan: (latestPlan ?? prev?.assessmentPlan) as SceneOutline["assessmentPlan"],
+      };
+    }),
+    scenes: latest.scenes.flatMap<Scene>((scene) => {
+      if (scene.type !== "quiz") return [scene];
+      const prev = prevScenes.get(scene.outlineId);
+      return prev?.type === "quiz" ? [prev] : [];
+    }),
+  };
+}
 
 type ErrorIssue = { path: string; message: string };
 type ErrorNotice = {
@@ -202,6 +230,7 @@ export function GenerationWorkspace({ initialCourse }: { initialCourse: Course }
   const [briefExpanded, setBriefExpanded] = useState(initialCourse.scenes.length === 0);
   const [briefDraft, setBriefDraft] = useState<CourseBrief>(() => structuredClone(initialCourse.brief));
   const [leaseClock, setLeaseClock] = useState(initialCourse.updatedAt);
+  const [changedKeyPointPages, setChangedKeyPointPages] = useState<Set<string>>(() => new Set());
   const activeRequests = useRef(new Set<AbortController>());
   const cancellationRequested = useRef(false);
   const mounted = useRef(true);
@@ -275,16 +304,28 @@ export function GenerationWorkspace({ initialCourse }: { initialCourse: Course }
   }
 
   function updateOutline(index: number, changes: Partial<SceneOutline>) {
-    // 1. 先更新页面上的大纲内容，暂时不保存到数据库。
-    setCourse((current) => {
-      const outlines=current.outlines.map((item,i)=>i===index?{...item,...changes}:item);
-      const last=outlines.at(-1);
-      if(changes.keyPoints&&last?.assessmentPlan&&index!==outlines.length-1){
-        const {slots}=last.assessmentPlan;
-        outlines[outlines.length-1]={...last,assessmentPlan:makePlan(coursePoints(outlines),slots.length,slots)};
-      }
-      return {...current,outlines};
-    });
+    // 1. 先更新页面上的大纲内容，不重建知识点与考点清单，只记录关键点被修改的教学页。
+    const targetOutline = course.outlines[index];
+    if (changes.keyPoints && targetOutline && targetOutline.type !== "quiz") {
+      setChangedKeyPointPages((prev) => new Set(prev).add(targetOutline.id));
+    }
+    setCourse((current) => ({
+      ...current,
+      outlines: current.outlines.map((item, i) => (i === index ? { ...item, ...changes } : item)),
+    }));
+    setDirty(true);
+    setSavedNotice(null);
+  }
+
+  function updateAssessmentPlan(nextPlan: AssessmentPlan) {
+    const quizOutlineId = findQuizOutline(course.outlines)?.id;
+    if (!quizOutlineId) return;
+    setCourse((current) => ({
+      ...current,
+      outlines: current.outlines.map((item) =>
+        item.id === quizOutlineId ? { ...item, assessmentPlan: nextPlan } : item,
+      ),
+    }));
     setDirty(true);
     setSavedNotice(null);
   }
@@ -380,6 +421,7 @@ export function GenerationWorkspace({ initialCourse }: { initialCourse: Course }
       if (!response.ok) throw responseError(payload, "大纲生成失败");
       setCourse(payload.data.course);
       setDirty(false);
+      setChangedKeyPointPages(new Set());
       finishOperation("succeeded", "课程大纲已生成并保存");
       setSavedNotice("大纲已通过解析、Schema 与语义门，并保存到 MySQL。现在可以人工修订。");
 
@@ -395,7 +437,10 @@ export function GenerationWorkspace({ initialCourse }: { initialCourse: Course }
       // 生成失败也会由服务端提交 failed 与新 revision，立即同步避免重试使用旧版本。
       // 6. 生成失败后重新读取课程，显示服务端保存的失败状态。
       const latestResponse = await request(`/api/courses/${course.id}`);
-      if (latestResponse.ok) setCourse((await latestResponse.json()).course);
+      if (latestResponse.ok) {
+        const latest = (await latestResponse.json()).course as LearnerCourse;
+        setCourse((current) => mergeLearnerCourse(current, latest));
+      }
     } finally {
       setBusy(null);
     }
@@ -428,6 +473,7 @@ export function GenerationWorkspace({ initialCourse }: { initialCourse: Course }
     // 3. 用保存后的课程替换页面中的旧课程。
     setCourse(payload.data.course);
     setDirty(false);
+    setChangedKeyPointPages(new Set());
     finishOperation("succeeded", "人工修订的大纲已保存");
     return payload.data.course;
   }
@@ -450,13 +496,14 @@ export function GenerationWorkspace({ initialCourse }: { initialCourse: Course }
     }
   }
 
-  async function loadLatestCourse(): Promise<Course> {
+  async function loadLatestCourse(base: Course = course): Promise<Course> {
     // 1. 从服务端重新读取这门课程。
-    const response = await request(`/api/courses/${course.id}`);
+    const response = await request(`/api/courses/${base.id}`);
     if (!response.ok) throw new Error("无法同步服务器中的最新课程状态");
-    const latest = (await response.json()).course as Course;
-    setCourse(latest);
-    return latest;
+    const latest = (await response.json()).course as LearnerCourse;
+    const merged = mergeLearnerCourse(base, latest);
+    setCourse(merged);
+    return merged;
   }
 
   /** 生成一个指定场景；失败后立即读取服务端提交的 failed 进度和新 revision。 */
@@ -502,7 +549,7 @@ export function GenerationWorkspace({ initialCourse }: { initialCourse: Course }
         return { course: current, failed: true };
       }
       // 5. 失败后重新读取课程，显示这场的失败原因。
-      const latest = await loadLatestCourse();
+      const latest = await loadLatestCourse(current);
       const latestOutline = latest.outlines.find((item) => item.id === outlineId);
       const notice = caughtNotice(caught, "场景生成失败");
       setError((currentError) => ({
@@ -525,7 +572,7 @@ export function GenerationWorkspace({ initialCourse }: { initialCourse: Course }
       const progress = current.sceneProgress.find((item) => item.outlineId === outline.id);
       // 3. 只处理状态为 pending 的场景。
       if (progress?.status !== "pending") continue;
-      if(current.schemaVersion===6 && outline.type==="quiz" && current.sceneProgress.some(p=>p.outlineId!==outline.id && p.status!=="ready")) break;
+      if(outline.type==="quiz" && current.sceneProgress.some(p=>p.outlineId!==outline.id && p.status!=="ready")) break;
       const result = await generateOneScene(current, outline.id);
       current = result.course;
       if (result.failed) failureCount += 1;
@@ -583,7 +630,7 @@ export function GenerationWorkspace({ initialCourse }: { initialCourse: Course }
     setError(null);
     try {
       const result = await generateOneScene(course, outlineId);
-      if(!result.failed && result.course.schemaVersion===6 && result.course.sceneProgress.at(-1)?.status==="pending" && result.course.sceneProgress.slice(0,-1).every(p=>p.status==="ready")) await generatePendingScenes(result.course);
+      if(!result.failed && result.course.sceneProgress.at(-1)?.status==="pending" && result.course.sceneProgress.slice(0,-1).every(p=>p.status==="ready")) await generatePendingScenes(result.course);
       if (!result.failed && result.course.status === "ready")
         setSavedNotice("失败场景已修复，整门课程现在可以进入课堂。");
       router.refresh();
@@ -751,6 +798,20 @@ export function GenerationWorkspace({ initialCourse }: { initialCourse: Course }
                       }}
                     />
                   </label>
+                  {(() => {
+                    const plan = getCourseAssessmentPlan(course);
+                    const teachingOutlines = course.outlines.filter((item) => item.type !== "quiz");
+                    if (!plan || !("kcs" in plan)) return null;
+                    return (
+                      <KnowledgeMapEditor
+                        plan={plan}
+                        teachingOutlines={teachingOutlines}
+                        disabled={!editable || busy !== null}
+                        changedKeyPointPages={changedKeyPointPages}
+                        onChange={updateAssessmentPlan}
+                      />
+                    );
+                  })()}
                   <ol className="outline-list">
                     {course.outlines.map((outline, index) => {
                       const progress = course.sceneProgress.find((item) => item.outlineId === outline.id);
@@ -830,9 +891,14 @@ export function GenerationWorkspace({ initialCourse }: { initialCourse: Course }
                                 onChange={(keyPoints) => updateOutline(index, { keyPoints })}
                               />
                             </label>
-                            {course.schemaVersion===6 && outline.type==="quiz" && <>
-                              <AssessmentSettings outline={outline} disabled={!editable||busy!==null} change={patch=>updateOutline(index,patch)}/>
-                              {failedCount>0&&progress?.status==="pending"&&<p>请先补齐失败的教学页，随后将自动生成末测。</p>}
+                            {outline.type === "quiz" && <>
+                              <AssessmentSettings
+                                outline={outline}
+                                teachingOutlines={course.outlines.filter((item) => item.type !== "quiz")}
+                                disabled={!editable || busy !== null}
+                                change={(patch) => updateOutline(index, patch)}
+                              />
+                              {failedCount > 0 && progress?.status === "pending" && <p>请先补齐失败的教学页，随后将自动生成末测。</p>}
                             </>}
                             {outline.type === "interactive" ? (
                               <div className="outline-field outline-field--widget">
@@ -878,7 +944,7 @@ export function GenerationWorkspace({ initialCourse }: { initialCourse: Course }
               <p className="next-step"><Lightbulb aria-hidden="true" /><span>{nextStepText(course, materialsPending)}</span></p>
 
               <div className="aside-actions">
-                {course.status==="ready" && <FinalEditor course={course}/>}
+                {course.status === "ready" && <FinalEditor course={course} onSaved={(nextCourse) => { setCourse(nextCourse); router.refresh(); }} />}
                 {course.status === "ready" ? (
                   <Link className="btn btn--primary btn--lg btn--block" href={`/classroom/${course.id}`}>
                     <Presentation aria-hidden="true" />进入课堂

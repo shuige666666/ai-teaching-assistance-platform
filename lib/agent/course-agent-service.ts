@@ -110,7 +110,7 @@ export class CourseAgentService {
             currentSceneId: input.currentSceneId,
             brief: latestCourse.brief,
             sceneDirectory: latestCourse.scenes.map(({ id, order, title, type }) => ({ id, order, title, type })),
-            currentScene: buildCurrentSceneSnapshot(latestCourse, input.currentSceneId),
+            currentScene: buildCurrentSceneSnapshot(latestCourse, input.currentSceneId, mode),
             hasMaterials,
           }),
           messages: history,
@@ -340,10 +340,10 @@ export class CourseAgentService {
     emit({ type: "run_started", runId: run.id, sessionId });
     emit({ type: "tool_started", block: structuredClone(block) });
     try {
-      const saved = await new SceneGenerationService(this.courses, this.generationAdapter, this.sceneTimeoutMs).revise(courseId, payload.outlineId, payload.baseRevision, run.id, { instruction: payload.instruction, confirmQuizAttemptDeletion: true, requestSignal: controller.signal });
+      const saved = await new SceneGenerationService(this.courses, this.generationAdapter, this.sceneTimeoutMs).revise(courseId, payload.outlineId, payload.baseRevision, run.id, { instruction: payload.instruction, confirmQuizUpdate: true, requestSignal: controller.signal });
       const replacement = saved.scenes.find((item) => item.outlineId === payload.outlineId);
       if (!replacement) throw new AgentApplicationError("TOOL_EXECUTION_FAILED", "测验重生成已保存，但没有找到替换页面");
-      const result = { mode: "regenerate", oldSceneId: payload.sceneId, newSceneId: replacement.id, outlineId: payload.outlineId, beforeRevision: payload.baseRevision, afterRevision: saved.revision, contentChanged: true, message: saved.schemaVersion===6?"已更新测验，历史答卷保留":"测验题目与 actions 已整页替换，旧作答已清理" };
+      const result = { mode: "regenerate", oldSceneId: payload.sceneId, newSceneId: replacement.id, outlineId: payload.outlineId, beforeRevision: payload.baseRevision, afterRevision: saved.revision, contentChanged: true, message: "已更新测验，历史答卷保留" };
       Object.assign(block, { status: "completed", result, durationMs: this.now() - started });
       metrics.toolCompleted = 1;
       await this.sessions.resolveConfirmation(confirmation.id, "completed", result);

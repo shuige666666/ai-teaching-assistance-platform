@@ -1,7 +1,13 @@
 # Stage 4.6　知识点分层、v7 单版本切换与课程库重建
 
-> 实施规划稿 · 2026-12-17 · 平台基线 `c3b3443` · 研究基线 `a7d5216`<br>
-> 承接 [Stage 4.5 课程末测与独立练习](./stage-4.5-quiz-and-practice.md)，为 [Stage 5 冷启动知识追踪](./stage-5-knowledge-tracing.md) 准备数据。下文区分现有行为与拟议改动，题目分配、作答和验收目标为设计样例。
+> 完成归档（2026-12-17） · 平台基线 `fe837c7` → **Stage 4.6A～4.6F 已全部完成并通过真实 DeepSeek 与生产库验证**，详细评测对照与 9 门 v7 课程交接清单见 [Stage 4.6E & 4.6F 验收报告](./stage-4.6-evaluation.md)。可正式进入 [Stage 5 冷启动知识追踪](./stage-5-knowledge-tracing.md)。
+
+> [!NOTE]
+> **实际落地的关键裁剪与调整（经与用户讨论确认）**：
+> 1. **4.6B 大纲审核交互裁剪**：知识点状态收口为 `confirmed` | `provisional` 两态，界面保留 4 项核心操作（新建 KC、KC 改名/说明/标为已确认/删空组、每个考点下拉选择归属 KC 与来源页、新增/编辑/删除未被末测槽位占用的考点），暂不引入合并/拆分模态框。
+> 2. **4.6F 用量保留采用方案 2B**：通过 [011 迁移](../../migrations/011_generation_runs_preserve_on_delete.sql) 将 `generation_runs.course_id` 设为可空并改外键为 `ON DELETE SET NULL`，新增 `course_title_snapshot VARCHAR(120) NULL`；单课删除和文件夹 `delete_courses` 删除前在事务内写入标题快照，`/settings` 通过 `LEFT JOIN` 保留历史用量并展示 `（已归档）` 文本。原拟 `usage_archive` 暂不需要。
+> 3. **4.5 审查 B 类工程修复同步合入**：含 `question-batch`（`scene-quiz.v3.3`：`fallback` 不污染 `seen/history`、`answers.length` 与唯一性校验、题干字号/HTML 标签过滤放宽、`slideContent` 证据纳入、去除 URL 过拟合规则）、`quiz-editing-service`（历史版本补撤回 `listRetiredFinalQuestions` / `hasQuestionInHistory`）、`quiz-session-service`（上游 4 次重试、局部用量保留、严格 `isAlreadyApplied` 幂等重放、`rejectWithdrawn`）、`quiz-workspace`（末测 400ms 防抖串行草稿保存、失败原位重试与进度同步、错题/未答优先排序、排除已撤回提示计数）及课堂回看「返回本次解析」横幅。
+> 4. **全流程验证事实（2026-12-17）**：`ai_teaching` 已完成全量备份、`010`/`011` 迁移、47 门 v1–v5 旧课事务清理（15 条历史 `generation_runs` 与 65 calls / 472,989 tokens 精准保留）及 9 门正式 v7 课程重建（含 2 门外部未调优新课，合计 30 个 `confirmed` KC、98 个考点、36 道末测盲审 `weak=0, repeat=""`，`quiz_sessions=0`）。隔离库与工程回归均已通过，详见 [stage-4.6-evaluation.md](./stage-4.6-evaluation.md)。
 
 ## 1. 本阶段要做成什么
 
@@ -254,16 +260,14 @@ flowchart TD
 
 验收时检查运行目录中的版本分支、旧 API 请求、旧改题文案及测试夹具。对无大纲草稿、已确认清单和临时组分别做 JSON 往返测试。对旧记录测试明确拒绝并保持原数据不变。
 
-### 7.3 4.6F · 先保留用量，再清理课程
+### 7.3 4.6F · 先保留用量，再清理课程（已完成）
 
-[007 迁移](../../migrations/007_generation_runs.sql#L33) 将 `generation_runs` 设为随课程级联删除，[用量查询](../../lib/repository/mysql-generation-run-repository.ts#L206) 又通过内连接读取课程标题。直接删课会丢失统计，只保留孤立的运行行也无法让它们出现在用量页。因此，清理前先完成以下归档设计。
+[007 迁移](../../migrations/007_generation_runs.sql#L33) 原将 `generation_runs` 设为随课程级联删除，[用量查询](../../lib/repository/mysql-generation-run-repository.ts) 原通过内连接读取课程标题。本轮已在代码与 [011 迁移](../../migrations/011_generation_runs_preserve_on_delete.sql) 中落地**方案 2B**并完成原库 `ai_teaching` 清理与对账：
 
-| 数据 | 处理范围 |
+| 数据 | 已完成处理与对账结果（方案 2B） |
 | --- | --- |
-| 课程生成用量 | 拟新增独立的 `usage_archive`，以来源类型和原记录 ID 唯一去重，不依赖课程外键。保留课程标识和标题快照、时间、运行状态、模型与版本、调用、修复、耗时、输入输出 token 和用量完整性。归档项标注「课程已归档」，不再链接失效课程 |
-| 其他可追溯用量 | 同步提取 [Agent 运行指标](../../migrations/006_agent_run_metrics.sql) 和 `quiz_sessions.payload.usage` 中实际存在的练习用量，分来源保留。缺失值保持未知。保留已有费用记录或计价依据，不用估算值冒充账单。不归档聊天正文、学生答案或密钥到用量表 |
-| 清理目标 | 仅处理清单中确认退役的旧课程，含其材料、答卷、正式作答、撤回记录、Agent 会话及下属消息、运行、确认记录、文件夹成员关系和已归档的生成运行原行。完整原文仍在备份中 |
-| 保护范围 | v7 课程及关联记录、文件夹本体、迁移历史、用量归档、Stage 4.5 冻结的 `eval/runs/` 与 `output/` 样本、教学平台外的研究数据和权重。未知版本或归属不明的数据单列，不自动纳入 |
+| 课程生成用量 | `011_generation_runs_preserve_on_delete.sql` 回填历史标题快照，将 `generation_runs.course_id` 改为可空且外键改为 `ON DELETE SET NULL`；单课删除（`MySQLCourseRepository.delete`）与连同课程删除文件夹（`MySQLCourseFolderRepository.delete`）前在事务中更新 `course_title_snapshot`；`listForUsage` 改用 `LEFT JOIN courses`，设置页对已删课展示 `（已归档）` 纯文本，不生成失效链接 |
+| 原库清理与新课建库 | 事务删除 47 门退役 v1–v5 课程后，15 条历史运行全量保留（`course_id=NULL`，65 calls / 296,565 in / 176,424 out / 994,917ms 分毫不差），2 个原文件夹保留；随后在 `ai_teaching` 串行生成并验收 9 门 `ready` v7 正式课程，详细对账见 [stage-4.6-evaluation.md](./stage-4.6-evaluation.md) |
 
 知识点分层本身不需要 DDL。用量归档单独使用下一可用迁移号，若采用 `011_usage_archive.sql`，Stage 5 原拟的 `011_learner_knowledge_tracing.sql` 顺延到下一空号。保留既有迁移及其执行历史。
 

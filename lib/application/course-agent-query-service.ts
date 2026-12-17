@@ -1,8 +1,12 @@
 import { AgentApplicationError } from "@/lib/agent/contracts";
+import type { AgentMode } from "@/lib/agent/contracts";
+import { stripSlideRichText, visibleSceneBody } from "@/lib/domain/scene-text";
 import type { Course, Scene } from "@/lib/domain/schemas";
 import { extractInteractiveAuthorHtml } from "@/lib/interactive/html-policy";
 import type { CourseMaterial } from "@/lib/materials/types";
 import type { CourseRepository } from "@/lib/repository/course-repository";
+
+export { stripSlideRichText };
 
 const SOURCE_PAGE_SIZE = 12_000;
 const MATERIAL_RESULT_MAX_BLOCKS = 10;
@@ -12,51 +16,6 @@ const CURRENT_SCENE_SNAPSHOT_MAX_CHARS = 3_000;
 function requireCourse(course: Course | null): Course {
   if (!course) throw new AgentApplicationError("NOT_FOUND", "课程不存在", 404);
   return course;
-}
-
-/** 将幻灯片富文本清理为纯文本，避免 HTML 标签破坏关键词搜索或污染答疑上下文。 */
-export function stripSlideRichText(raw: string): string {
-  return raw
-    .replace(/<\s*br\s*\/?>/gi, "\n")
-    .replace(/<\/\s*(?:p|div|li|h[1-6]|tr)\s*>/gi, "\n")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
-
-function visibleSceneBody(scene: Scene): string[] {
-  if (scene.type === "slide") {
-    return scene.content.canvas.elements.flatMap((element) => {
-      if (element.type === "text") {
-        const plain = stripSlideRichText(element.content);
-        return plain ? [plain] : [];
-      }
-      if (element.type === "code") return element.lines.map((line) => line.content);
-      if (element.type === "chart") return [...element.data.labels, ...element.data.series.flatMap((series) => [series.name, ...series.values.map(String)])];
-      if (element.type === "table") return element.rows.flat();
-      return [];
-    });
-  }
-  if (scene.type === "quiz") {
-    return scene.content.questions.flatMap((question, qIndex) => {
-      const typeLabel = question.type === "multiple_choice" ? "多选" : "单选";
-      const options = question.options.map((option, optIndex) => `${String.fromCharCode(65 + optIndex)}. ${option.label}`);
-      return [`第 ${qIndex + 1} 题（${typeLabel}）：${question.prompt}`, ...options, `解析：${question.explanation}`];
-    });
-  }
-  return [
-    `互动类型：${scene.content.widgetType}`,
-    scene.content.fallback.title,
-    scene.content.fallback.description,
-    ...scene.content.fallback.steps,
-  ];
 }
 
 function visibleSceneText(scene: Scene): string {
@@ -75,8 +34,8 @@ export type CurrentSceneSnapshot = {
   truncated: boolean;
 };
 
-/** 构造注入本轮上下文的当前页轻量快照，始终基于服务端最新 Course 并在固定字符预算内截断。 */
-export function buildCurrentSceneSnapshot(course: Course, sceneId?: string): CurrentSceneSnapshot | undefined {
+/** 构造注入本轮上下文的当前页轻量快照，答疑模式下屏蔽末测题目、答案与解析。 */
+export function buildCurrentSceneSnapshot(course: Course, sceneId?: string, mode: AgentMode = "revise"): CurrentSceneSnapshot | undefined {
   if (!sceneId) return undefined;
   const scene = course.scenes.find((item) => item.id === sceneId);
   if (!scene) return undefined;
@@ -84,6 +43,18 @@ export function buildCurrentSceneSnapshot(course: Course, sceneId?: string): Cur
   const narrationFull = speeches.length > 1
     ? speeches.map((text, index) => `[${index + 1}] ${text}`).join("\n")
     : (speeches[0] ?? "");
+  if (mode === "tutor" && scene.type === "quiz") {
+    return {
+      sceneId: scene.id,
+      order: scene.order,
+      title: scene.title,
+      type: scene.type,
+      hasMaterialSources: Boolean(scene.sourceBlockIds?.length),
+      contentSummary: "（课程末测，作答前不向答疑助手展示题目、答案与解析）",
+      narration: narrationFull,
+      truncated: false,
+    };
+  }
   const bodyFull = visibleSceneBody(scene).join("\n");
   const narrationBudget = Math.floor(CURRENT_SCENE_SNAPSHOT_MAX_CHARS * 0.55);
   const bodyBudget = CURRENT_SCENE_SNAPSHOT_MAX_CHARS - Math.min(narrationFull.length, narrationBudget);
@@ -109,7 +80,7 @@ function editableScene(scene: Scene): unknown {
 
 const structureGuides = {
   slide: "可编辑 content.canvas.theme/background/elements 与 actions。已有元素 id/type 必须保留；新增或删除元素使用 add_element/delete_element。每个 speech 对应一段讲稿，focusElementIds 可引用本页最多 4 个元素 ID；修改讲稿时保留或同步调整聚焦。新增可选字段可整体 set 对应 action 或 actions；不要把生成期 ref 写入课程。删除目标后需复查讲稿。",
-  quiz: "新课末测固定最后一页，保持原题量与各题考点，仅修改内容。选项 ID 与 correctOptionIds 必须对应，修改需要确认。",
+  quiz: "末测固定在最后一页，保持原题量与各题知识点/考点归属（禁止改写 itemId、task.mapVersion/kc/point/action/complexity 与 actions）。选项 ID 与 correctOptionIds 必须对应，支持修改题面、选项、解析、task.hint 与 task.reasons；修改需要确认。",
   interactive: "html 为作者源码，保存时平台会重新注入 CSP 与运行时。可编辑 fallback、html 与 actions，不能改变 widgetType/runtimeContractVersion。",
 };
 
@@ -179,38 +150,69 @@ export class CourseAgentQueryService {
     })) };
   }
 
-  /** 按 tree/text/source 投影读取课程；source 使用字符游标分页。 */
-  async readStage(courseId: string, input: { path?: string; detail?: "tree" | "text" | "source"; offset?: number; schemaFor?: string }) {
+  /** 按 tree/text/source 投影读取课程；答疑模式下裁剪末测题目答案与教师命题说明。 */
+  async readStage(courseId: string, input: { path?: string; detail?: "tree" | "text" | "source"; offset?: number; schemaFor?: string }, mode: AgentMode = "revise") {
     const course = requireCourse(await this.repository.get(courseId));
     const detail = input.detail ?? "tree";
     const path = input.path ?? "";
+    const safeOutlines = mode === "tutor"
+      ? course.outlines.map((outline) => {
+          const { misconceptions, assessmentFocus, assessmentPlan, keyPoints, ...rest } = outline;
+          void misconceptions;
+          void assessmentFocus;
+          if (outline.type === "quiz") {
+            return {
+              ...rest,
+              ...(assessmentPlan ? {
+                assessmentPlan: {
+                  questionCount: assessmentPlan.slots.length,
+                  kcs: assessmentPlan.kcs.map(({ id, name, status }) => ({ id, name, status })),
+                },
+              } : {}),
+            };
+          }
+          return { ...rest, keyPoints };
+        })
+      : course.outlines;
     if (input.schemaFor) return { courseRevision: course.revision, schemaFor: input.schemaFor, schema: schemaExamples[input.schemaFor] ?? null };
     if (path === "" || path === "/outline") {
       if (detail === "source") {
-        const source = JSON.stringify(path === "/outline" ? course.outlines : { id: course.id, title: course.title, topic: course.topic, brief: course.brief, outlines: course.outlines }, null, 2);
+        const source = JSON.stringify(path === "/outline" ? safeOutlines : { id: course.id, title: course.title, topic: course.topic, brief: course.brief, outlines: safeOutlines }, null, 2);
         return this.pageSource(course.revision, path, source, input.offset);
       }
       return detail === "text"
-        ? { courseRevision: course.revision, path, title: course.title, topic: course.topic, outlines: course.outlines.map(({ id, order, title, teachingObjective, keyPoints, type }) => ({ id, order, title, teachingObjective, keyPoints, type })) }
+        ? { courseRevision: course.revision, path, title: course.title, topic: course.topic, outlines: safeOutlines.map((item) => ({ id: item.id, order: item.order, title: item.title, teachingObjective: item.teachingObjective, ...("keyPoints" in item && item.keyPoints ? { keyPoints: item.keyPoints } : {}), type: item.type })) }
         : { ...(await this.listScenes(courseId)), title: course.title, requestedSceneCount: course.requestedSceneCount };
     }
     const match = path.match(/^\/scenes\/([^/]+)(?:\/(actions))?$/);
     if (!match) throw new AgentApplicationError("INVALID_ARGUMENT", "read_stage path 只支持课程、/outline、/scenes/{sceneId} 或其 /actions");
     const scene = course.scenes.find((item) => item.id === match[1]);
     if (!scene) throw new AgentApplicationError("NOT_FOUND", "目标页面不属于当前课程", 404);
+    if (mode === "tutor" && scene.type === "quiz") {
+      return {
+        courseRevision: course.revision,
+        path,
+        sceneId: scene.id,
+        order: scene.order,
+        title: scene.title,
+        type: "quiz",
+        message: "答疑模式下不开放课程末测的题目、答案与解析，请先在课堂完成测验。",
+      };
+    }
     if (match[2]) return { courseRevision: course.revision, path, actions: scene.actions };
     if (detail === "tree") return { courseRevision: course.revision, path, scene: { sceneId: scene.id, order: scene.order, title: scene.title, type: scene.type, actionCount: scene.actions.length, elementCount: scene.type === "slide" ? scene.content.canvas.elements.length : undefined } };
     if (detail === "text") return { courseRevision: course.revision, path, sceneId: scene.id, order: scene.order, title: scene.title, type: scene.type, text: visibleSceneText(scene) };
     return { ...this.pageSource(course.revision, path, JSON.stringify(editableScene(scene), null, 2), input.offset), sceneId: scene.id, structureGuide: structureGuides[scene.type] };
   }
 
-  /** 在所有可见文本中做不区分大小写的字面量搜索，并限制总命中数。 */
-  async grepStage(courseId: string, query: string) {
+  /** 在所有可见文本中做不区分大小写的字面量搜索；答疑模式跳过末测场景以防提前泄题。 */
+  async grepStage(courseId: string, query: string, mode: AgentMode = "revise") {
     const course = requireCourse(await this.repository.get(courseId));
     const needle = query.normalize("NFKC").trim().toLocaleLowerCase();
     if (!needle) throw new AgentApplicationError("INVALID_ARGUMENT", "搜索关键词不能为空");
     const matches: Array<{ sceneId: string; order: number; title: string; snippet: string }> = [];
     for (const scene of course.scenes.slice().sort((a, b) => a.order - b.order)) {
+      if (mode === "tutor" && scene.type === "quiz") continue;
       const text = visibleSceneText(scene).normalize("NFKC");
       const lowered = text.toLocaleLowerCase();
       let from = 0;

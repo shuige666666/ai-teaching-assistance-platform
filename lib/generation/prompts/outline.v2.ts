@@ -8,8 +8,9 @@ import type { MaterialContextBlock } from "@/lib/materials/types";
  * "Special Element Design Guidelines"：大纲阶段用 [Chart]/[Table] 标记把可视化
  * 需求规划进 slide 页 keyPoints，随 keyPoints 透传给场景生成阶段执行。
  * v2.5 增加材料正文与 sourceBlockIds 规划，后续场景按来源读取原文。
+ * v2.7 增加课程内知识点（knowledgeComponents）与细分考点（points）分组建议。
  */
-export const OUTLINE_PROMPT_VERSION = "outline.v2.6";
+export const OUTLINE_PROMPT_VERSION = "outline.v2.7";
 
 export const OUTLINE_SYSTEM_PROMPT = loadPromptTemplate("outline-generation-system");
 

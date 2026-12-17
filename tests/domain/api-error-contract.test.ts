@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { POST as createCourse } from "@/app/api/courses/route";
 import { POST as generateOutline } from "@/app/api/courses/[courseId]/outline/generate/route";
-import { POST as submitQuiz } from "@/app/api/courses/[courseId]/quiz-attempts/route";
+import { POST as submitQuizSession } from "@/app/api/courses/[courseId]/quiz-sessions/route";
 import { mapOutlineError } from "@/lib/application/outline-api";
 import { OutlineGenerationError } from "@/lib/generation/outline-pipeline";
 
@@ -35,14 +35,15 @@ describe("API error contract", () => {
     await expectStandardError(response, "INVALID_REQUEST");
   });
 
-  it("测验参数错误不会进入仓储", async () => {
-    const response = await submitQuiz(new Request("http://local/api/courses/course-1/quiz-attempts", {
+  it("测验答卷参数错误返回 400 且禁止缓存", async () => {
+    const response = await submitQuizSession(new Request("http://local/api/courses/course-1/quiz-sessions", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sceneId: "scene-1", questionId: "question-1", correct: true }),
+      body: JSON.stringify({ kind: "start", mode: "final" }),
     }), { params: Promise.resolve({ courseId: "course-1" }) });
     expect(response.status).toBe(400);
-    await expectStandardError(response, "INVALID_QUIZ_ATTEMPT");
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    await expect(response.json()).resolves.toMatchObject({ error: "答卷参数无效" });
   });
 
   it("大纲失败响应保留调用次数、校验阶段和脱敏问题", () => {

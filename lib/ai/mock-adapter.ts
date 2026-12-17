@@ -8,6 +8,11 @@ type MockOutline = {
   detectedBrief: Record<string, never>;
   warnings: [];
   outlines: Array<Omit<SceneOutline, "id">>;
+  knowledgeComponents: Array<{
+    name: string;
+    description?: string;
+    points: Array<{ name: string; sourceOrder: number }>;
+  }>;
 };
 type MockScene = {
   type: "slide" | "quiz" | "interactive";
@@ -52,27 +57,6 @@ function createMockScene(prompt: string): MockScene {
       },
       narration: `请依次点击图中节点，观察${topic}的关键关系，全部探索后完成本场。`,
       summary: `${title}通过三个可操作节点串联了${topic}的核心关系。`,
-    };
-  }
-  if (type === "quiz") {
-    return {
-      type,
-      title,
-      content: { questions: [{
-        type: "single_choice",
-        prompt: `关于“${topic}”与本场关键点，下列哪项最符合课程内容？`,
-        options: [{ label: keyPoints[0] ?? "理解核心概念" }, { label: "跳过结构化校验" }, { label: "执行任意模型代码" }],
-        correctOptionIndexes: [0],
-        explanation: `本题检查学习者是否掌握“${keyPoints[0] ?? topic}”。`,
-      }, {
-        type: "multiple_choice",
-        prompt: "以下哪些做法有助于形成可靠的学习闭环？",
-        options: [{ label: "围绕目标组织内容" }, { label: "提供反馈与解析" }, { label: "忽略学习者作答" }],
-        correctOptionIndexes: [0, 1],
-        explanation: "目标组织和及时反馈共同构成可靠的学习闭环。",
-      }] },
-      narration: `下面通过单选题和多选题检查你对${topic}的理解。`,
-      summary: `本场检查了学习者对${topic}关键概念的理解。`,
     };
   }
   // mock slide 覆盖全部渲染器：hook 场在右列叠加图表与表格，mechanism 场展示连线与代码块，
@@ -171,13 +155,13 @@ export class MockAIAdapter implements AIAdapter {
     if (injected !== undefined) return { text: injected, provider: "mock", model: `mock-${input.stage}-v1` };
 
     // 确定性的测验夹具同样经过题型、答案与数量校验。
-    const tasks=readPromptJson<Array<{name:string;action:string;single?:boolean}>>(input.userPrompt,"任务 JSON");
+    const tasks=readPromptJson<Array<{kc?:string;name:string;action:string;single?:boolean}>>(input.userPrompt,"任务 JSON");
     if(tasks) {
       const avoid = new Set((readPromptJson<string[]>(input.userPrompt, "避免重复") ?? [])
         .map((prompt) => prompt.replace(/\s/g, "").toLowerCase()));
-      const questions=tasks.map(({name,action,single},i)=>{
+      const questions=tasks.map(({kc,name,action,single},i)=>{
         const multi=!single && i%2===1;
-        const base = `【${action}】${input.userPrompt.includes("模式：练习")?"练习 · ":""}学习“${name}”时，${multi?"哪些做法有助于检查理解？":"哪种方法能验证自己的理解？"}`;
+        const base = `【${action}】${input.userPrompt.includes("模式：练习")?"练习 · ":""}学习“${kc ? `${kc} - ${name}` : name}”时，${multi?"哪些做法有助于检查理解？":"哪种方法能验证自己的理解？"}`;
         let prompt = base;
         for (let n = 2; avoid.has(prompt.replace(/\s/g, "").toLowerCase()); n++) {
           prompt = `情境 ${n} · ${base}`;
@@ -205,10 +189,43 @@ export class MockAIAdapter implements AIAdapter {
     const interactiveIndexes = resolvedBrief.interactionMode === "required"
       ? count === 4 ? new Set([2]) : count <= 6 ? new Set([2, 4].filter((index) => index < count - 1)) : new Set([2, 4, 6].filter((index) => index < count - 1))
       : new Set<number>();
+    const teachingOutlinesCount = count - 1;
+    const knowledgeComponents = [
+      {
+        name: `${topic}核心概念`,
+        description: `围绕“${topic}”建立基本定义与问题背景`,
+        points: [
+          { name: `${topic}的核心概念`, sourceOrder: 1 },
+          ...(teachingOutlinesCount >= 3 ? [{ name: "前置条件与基本假设", sourceOrder: 1 }] : []),
+        ],
+      },
+      {
+        name: `${topic}运行机制`,
+        description: "分析关键步骤之间的因果关系",
+        points: [
+          { name: "机制之间的因果关系", sourceOrder: Math.min(2, teachingOutlinesCount) },
+        ],
+      },
+      ...(count >= 5
+        ? [{
+            name: `${topic}应用边界`,
+            description: "判断典型场景下的适用条件与常见误区",
+            points: [
+              { name: "实际应用边界", sourceOrder: teachingOutlinesCount },
+              { name: "常见误区辨析", sourceOrder: Math.max(2, teachingOutlinesCount - 1) },
+            ],
+          }]
+        : [{
+            name: `${topic}应用边界`,
+            description: "判断适用条件与常见误区",
+            points: [{ name: "实际应用边界", sourceOrder: teachingOutlinesCount }],
+          }]),
+    ];
     const output: MockOutline = {
       courseTitle: `${topic}：从概念到实践`,
       detectedBrief: {},
       warnings: [],
+      knowledgeComponents,
       outlines: Array.from({ length: count }, (_, index) => {
         const type = index === count - 1 ? "quiz" as const : interactiveIndexes.has(index) ? "interactive" as const : "slide" as const;
         const role: SceneOutline["role"] = type === "quiz"

@@ -178,8 +178,8 @@ export class GenerationRunTracker {
     await this.safely("supersede_course_generation", () => this.repository.supersedeOpenCourseGeneration(courseId, this.now()));
   }
 
-  async deleteCourseRuns(courseId: string) {
-    await this.safely("delete_course_runs", () => this.repository.deleteByCourseId(courseId));
+  async archiveCourseRuns(courseId: string, titleSnapshot?: string) {
+    await this.safely("archive_course_runs", () => this.repository.archiveByCourseId(courseId, titleSnapshot));
   }
 
   private async appendAttempt(runId: string, metrics: GenerationAttemptMetrics, extra: {

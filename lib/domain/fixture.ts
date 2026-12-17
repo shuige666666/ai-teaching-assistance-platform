@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { getCourseAssessmentPlan, makePlanSlots, planTasksFromSlots, type AssessmentPlan } from "./assessment";
 import type { Course, GenerationMetadata, Scene, SceneOutline } from "./schemas";
 import { CourseSchema, CURRENT_SCHEMA_VERSION } from "./schemas";
 import { createProvisionalCourseBrief, type CourseBriefOverrides } from "./course-brief";
@@ -46,34 +47,78 @@ export function createFixtureCourse(topic: string, requestedSceneCount: number):
   const normalizedTopic = topic.trim();
   const parsedCount = Math.min(8, Math.max(4, Math.trunc(requestedSceneCount)));
   const now = Date.now();
-  const titles = ["建立问题地图", "拆解核心机制", "检查关键理解", "连接工程实践", "形成复习路径", "分析边界条件", "整合应用路径", "形成复习闭环"];
-  const outlines: SceneOutline[] = Array.from({ length: parsedCount }, (_, index) => {
-    const type = index === 2 ? ("quiz" as const) : ("slide" as const);
-    const role: SceneOutline["role"] = type === "quiz"
-      ? "assessment"
-      : index === 0
+  const titles = ["建立问题地图", "拆解核心机制", "连接工程实践", "分析边界条件", "整合应用路径", "拓展典型案例", "形成复习闭环", "检验关键理解"];
+  const teachingCount = parsedCount - 1;
+  const teachingOutlines: SceneOutline[] = Array.from({ length: teachingCount }, (_, index) => {
+    const role: SceneOutline["role"] =
+      index === 0
         ? "hook"
-        : index === parsedCount - 1
-          ? "summary"
-          : index === 1
-            ? "mechanism"
+        : index === 1
+          ? "mechanism"
+          : index === teachingCount - 1 && teachingCount >= 3
+            ? "summary"
             : "worked_example";
     return {
-      id: randomUUID(), type, role, title: titles[index], order: index + 1, estimatedMinutes: type === "quiz" ? 3 : 5,
-      teachingObjective: type === "quiz" ? `通过单选题检查对“${normalizedTopic}”关键概念的理解。` : `理解“${normalizedTopic}”的第 ${index + 1} 个学习层次，并能说明其作用。`,
-      keyPoints: type === "quiz" ? ["识别核心概念", "辨析常见误区"] : [`${normalizedTopic}的核心概念`, "概念之间的因果关系", "工程中的使用边界"],
-      ...(type === "quiz" ? { assessmentFocus: `检查学习者能否辨析“${normalizedTopic}”的核心概念与常见误区。` } : {}),
+      id: randomUUID(),
+      type: "slide",
+      role,
+      title: titles[index],
+      order: index + 1,
+      estimatedMinutes: 5,
+      teachingObjective: `理解“${normalizedTopic}”的第 ${index + 1} 个学习层次，并能说明其作用。`,
+      keyPoints: [`${normalizedTopic}的核心概念`, "概念之间的因果关系", "工程中的使用边界"],
     };
   });
+
+  const kcs = [
+    { id: randomUUID(), name: `${normalizedTopic}核心概念`, description: "区分核心定义与基本前提", status: "confirmed" as const },
+    { id: randomUUID(), name: `${normalizedTopic}运行机制`, description: "掌握关键步骤与状态转换", status: "confirmed" as const },
+    { id: randomUUID(), name: `${normalizedTopic}应用边界`, description: "识别适用条件与常见误区", status: "confirmed" as const },
+  ];
+  const points = [
+    { id: randomUUID(), kcId: kcs[0].id, name: "核心概念与前置条件", outlineId: teachingOutlines[0].id },
+    { id: randomUUID(), kcId: kcs[1].id, name: "关键机制与因果链条", outlineId: teachingOutlines[1].id },
+    { id: randomUUID(), kcId: kcs[2].id, name: "工程使用边界判断", outlineId: teachingOutlines[Math.min(2, teachingCount - 1)].id },
+    { id: randomUUID(), kcId: kcs[2].id, name: "常见误区与反例识别", outlineId: teachingOutlines[teachingCount - 1].id },
+  ];
+  const assessmentPlan: AssessmentPlan = {
+    mapVersion: randomUUID(),
+    kcs,
+    points,
+    slots: makePlanSlots(kcs, points, 4),
+  };
+
+  const quizOutline: SceneOutline = {
+    id: randomUUID(),
+    type: "quiz",
+    role: "assessment",
+    title: "检验关键理解",
+    order: parsedCount,
+    estimatedMinutes: 3,
+    teachingObjective: `通过测验检查对“${normalizedTopic}”核心概念与使用边界的掌握。`,
+    keyPoints: ["核心概念辨析", "应用边界判断"],
+    assessmentFocus: `检查学习者能否辨析“${normalizedTopic}”的核心概念与常见误区。`,
+    assessmentPlan,
+  };
+  const outlines = [...teachingOutlines, quizOutline];
   const courseId = randomUUID();
   const provisional = createProvisionalCourseBrief(normalizedTopic);
   return CourseSchema.parse({
-    schemaVersion: 5, id: courseId, topic: normalizedTopic, title: `${normalizedTopic}：从概念到实践`, requestedSceneCount: parsedCount,
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    id: courseId,
+    topic: normalizedTopic,
+    title: `${normalizedTopic}：从概念到实践`,
+    requestedSceneCount: parsedCount,
     brief: provisional.brief,
     briefResolution: { ...provisional.resolution, status: "resolved", resolvedAt: new Date(now).toISOString() },
-    status: "outline_ready", revision: 0, outlines, scenes: [],
+    status: "outline_ready",
+    revision: 0,
+    outlines,
+    scenes: [],
     sceneProgress: outlines.map((outline) => ({ outlineId: outline.id, status: "pending", attempts: 0, updatedAt: now })),
-    outlineGeneration: mockMetadata(now), createdAt: now, updatedAt: now,
+    outlineGeneration: mockMetadata(now),
+    createdAt: now,
+    updatedAt: now,
   });
 }
 
@@ -128,30 +173,50 @@ function createSlideScene(course: Course, outline: SceneOutline, now: number): S
 }
 
 function createQuizScene(course: Course, outline: SceneOutline, now: number): Scene {
-  const correctId = randomUUID(), firstMultiCorrectId = randomUUID(), secondMultiCorrectId = randomUUID();
+  const plan = getCourseAssessmentPlan(course);
+  if (!plan) throw new Error("v7 fixture quiz outline missing assessmentPlan");
+  const tasks = planTasksFromSlots(plan, plan.slots);
+  const questions = tasks.map((task, index) => {
+    const id = randomUUID();
+    const multi = index === 1;
+    const o1 = { id: randomUUID(), label: multi ? "校验模型输出的数据结构" : `第 ${index + 1} 题正确结论：紧扣“${task.point.name}”` };
+    const o2 = { id: randomUUID(), label: multi ? "保存前检查领域与知识点约束" : "脱离前置条件直接套用" };
+    const o3 = { id: randomUUID(), label: multi ? "接口成功后跳过任何验证" : "忽略实际适用边界" };
+    return {
+      id,
+      itemId: id,
+      type: multi ? ("multiple_choice" as const) : ("single_choice" as const),
+      prompt: `【${task.action}】关于“${course.topic}”中的“${task.point.name}”（第 ${index + 1} 题），下列判断正确的是？`,
+      options: [o1, o2, o3],
+      correctOptionIds: multi ? [o1.id, o2.id] : [o1.id],
+      explanation: `围绕“${task.kc.name}”下的“${task.point.name}”核对条件，才能得到准确结论。`,
+      task: {
+        ...task,
+        hint: `先回忆“${task.point.name}”的适用条件。`,
+        reasons: [
+          multi ? "结构校验保障数据合法" : "符合前提条件与因果关系",
+          multi ? "领域约束确保归属一致" : "未核对前置条件容易出错",
+          multi ? "跳过验证会引入错误数据" : "忽略边界会导致误判",
+        ],
+      },
+    };
+  });
   return {
-    id: randomUUID(), courseId: course.id, outlineId: outline.id, type: "quiz", title: outline.title,
-    summary: `用单选题和多选题检查学习者是否理解“${course.topic}”的结构化学习方法。`, order: outline.order,
-    content: { type: "quiz", questions: [{
-      id: randomUUID(), type: "single_choice", prompt: `关于“${course.topic}”课程内容的生成与展示，下列哪项最符合本系统的设计？`,
-      options: [
-        { id: correctId, label: "模型返回结构化数据，程序校验后用固定组件渲染" },
-        { id: randomUUID(), label: "模型直接生成并执行任意 React 源码" },
-        { id: randomUUID(), label: "只要接口调用成功，就跳过内容校验" },
-      ], correctOptionIds: [correctId], explanation: "结构化契约将不稳定的模型输出与确定性的课堂渲染分离，是本项目复刻的核心机制。",
-    }, {
-      id: randomUUID(), type: "multiple_choice", prompt: "以下哪些做法能够提升课程生成结果的可靠性？",
-      options: [
-        { id: firstMultiCorrectId, label: "校验模型输出的数据结构" },
-        { id: secondMultiCorrectId, label: "保存前检查领域约束" },
-        { id: randomUUID(), label: "接口成功后跳过内容验证" },
-      ], correctOptionIds: [firstMultiCorrectId, secondMultiCorrectId], explanation: "结构校验和领域约束共同阻止无效内容进入课堂。",
-    }] },
+    id: randomUUID(),
+    courseId: course.id,
+    outlineId: outline.id,
+    type: "quiz",
+    title: outline.title,
+    summary: `课程测验，共 ${questions.length} 题`,
+    order: outline.order,
+    content: { type: "quiz", questions },
     actions: [
-      { id: randomUUID(), type: "speech", text: "请完成单选题和多选题，提交后再查看解析。" },
+      { id: randomUUID(), type: "speech", text: `共 ${questions.length} 道题，交卷前可修改答案，交卷后查看解析。` },
       { id: randomUUID(), type: "pause", reason: "learner" },
     ],
-    generation: mockMetadata(now), createdAt: now, updatedAt: now,
+    generation: mockMetadata(now),
+    createdAt: now,
+    updatedAt: now,
   };
 }
 

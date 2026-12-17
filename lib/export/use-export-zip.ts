@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useState } from "react";
+import type { LearnerCourse } from "@/lib/domain/learner-course";
 import type { Course } from "@/lib/domain/schemas";
 import type { ExportDegradation } from "./build-course-package";
 
@@ -16,7 +17,7 @@ const DOWNLOAD_URL_REVOKE_DELAY_MS = 1000;
 export function useExportZip() {
   const [state, setState] = useState<ExportState>({ status: "idle", message: null, degraded: [] });
 
-  const exportCourse = useCallback(async (course: Course) => {
+  const exportCourse = useCallback(async (course: Course | LearnerCourse) => {
     setState({ status: "working", message: "正在生成资源包…", degraded: [] });
     try {
       const { buildCoursePackage } = await import("./build-course-package");

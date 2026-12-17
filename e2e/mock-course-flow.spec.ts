@@ -58,6 +58,7 @@ test("mock 课程从创建、导出、互动、测验到刷新恢复", async ({ 
     await expect(page.getByText(/requestId:/)).toBeVisible();
     await expect(page.getByRole("heading", { name: "审核课程大纲" })).toBeVisible();
     await expect(page.getByText("大纲已通过解析、Schema 与语义门")).toBeVisible();
+    await expect(page.locator(".kc-panel")).toBeVisible();
 
     await page.getByRole("button", { name: /确认大纲并生成场景/ }).click();
     const enterClassroom = page.getByRole("link", { name: /进入课堂/ });
@@ -216,7 +217,7 @@ test("mock 课程从创建、导出、互动、测验到刷新恢复", async ({ 
     await page.getByRole("button",{name:"检查答卷"}).click();
     await page.getByRole("button",{name:/确认交卷/}).click();
     await expect(page.getByText("答对 1 / 4")).toBeVisible();
-    await page.getByRole("link",{name:"巩固错题考点"}).click();
+    await page.getByRole("link",{name:"巩固错题知识点"}).click();
     await expect(page.getByRole("button",{name:"生成 6 道练习题"})).toBeEnabled();
     await page.screenshot({path:"output/playwright/stage45-practice.png"});
     await page.getByRole("button",{name:"生成 6 道练习题"}).click();

@@ -55,7 +55,7 @@ describe("CoursePatchService", () => {
       sceneId: scene.id,
       expectedRevision: course.revision,
       intent: "缩短题干",
-      operations: [{ op: "str_replace", path: "/content/questions/0/prompt", oldText: "课程内容的生成与展示", newText: "课程生成" }],
+      operations: [{ op: "str_replace", path: "/content/questions/0/prompt", oldText: "下列判断正确的是", newText: "说法正确的是" }],
     });
     expect(prepared.quizQuestionsChanged).toBe(true);
     await service.commitPrepared(prepared);
@@ -64,17 +64,37 @@ describe("CoursePatchService", () => {
     expect(savedScene?.type === "quiz" && savedScene.content.questions[0].id).not.toBe(oldQuestionId);
   });
 
-  it("只修改 quiz actions 不触发题目确认", async () => {
+  it("拒绝修改末测固定 actions 与系统字段；仅改解析保留题号，slide 旁白不触发题目确认", async () => {
     const { course, service } = await setup();
-    const scene = course.scenes.find((item) => item.type === "quiz");
-    if (!scene) throw new Error("fixture");
-    const prepared = await service.prepareScenePatch(course.id, {
-      sceneId: scene.id,
+    const quizScene = course.scenes.find((item) => item.type === "quiz");
+    const slideScene = course.scenes.find((item) => item.type === "slide");
+    if (!quizScene || quizScene.type !== "quiz" || !slideScene) throw new Error("fixture");
+    await expect(service.prepareScenePatch(course.id, {
+      sceneId: quizScene.id,
       expectedRevision: course.revision,
       intent: "调整旁白",
       operations: [{ op: "set", path: "/actions/0/text", value: "请先阅读题干，再选择答案。" }],
+    })).rejects.toThrow("末测引导语由系统固定维护");
+    await expect(service.prepareScenePatch(course.id, {
+      sceneId: quizScene.id,
+      expectedRevision: course.revision,
+      intent: "越权改知识点",
+      operations: [{ op: "set", path: "/content/questions/0/task/kc/name", value: "新名称" }],
+    })).rejects.toThrow("题目知识点与版本标识由系统维护");
+    const slidePatch = await service.prepareScenePatch(course.id, {
+      sceneId: slideScene.id,
+      expectedRevision: course.revision,
+      intent: "微调讲解旁白",
+      operations: [{ op: "set", path: "/actions/0/text", value: "我们先看本页核心定义。" }],
     });
-    expect(prepared.quizQuestionsChanged).toBe(false);
+    expect(slidePatch.quizQuestionsChanged).toBe(false);
+    const explainPatch = await service.prepareScenePatch(course.id, {
+      sceneId: quizScene.id,
+      expectedRevision: course.revision,
+      intent: "补充解析",
+      operations: [{ op: "set", path: "/content/questions/0/explanation", value: "围绕核心前提逐项排除即可。" }],
+    });
+    expect(explainPatch.candidateScene.type === "quiz" && explainPatch.candidateScene.content.questions[0].id).toBe(quizScene.content.questions[0].id);
   });
 });
 

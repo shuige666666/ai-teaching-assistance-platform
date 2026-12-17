@@ -1,14 +1,15 @@
 "use client";
 
 import { useEffect, useMemo, useReducer, useRef } from "react";
-import type { Action, Scene } from "@/lib/domain/schemas";
+import type { Action } from "@/lib/domain/schemas";
 import { createPlaybackState, playbackReducer } from "./playback-machine";
 import { createPausableDelay, createSpeechAdapter, type PlaybackHandle, type SpeechAdapter } from "./speech-adapters";
 
 type ActiveExecution = { sceneId: string; actionIndex: number; runId: number; handle: PlaybackHandle };
+type PlayableScene = { id: string; actions: Action[]; content: unknown };
 
 /** 把 Scene Action 转换为可取消的浏览器执行任务，并暴露课堂控制命令。 */
-export function usePlaybackController(scene: Scene, browserSpeechEnabled: boolean, autoPlay: boolean) {
+export function usePlaybackController(scene: PlayableScene, browserSpeechEnabled: boolean, autoPlay: boolean) {
   // 仅比较当前页的可播放内容；同 ID、同段落数的修订也会重置，其他页保存不会干扰。
   const sceneVersion = useMemo(() => JSON.stringify([scene.content, scene.actions]), [scene.content, scene.actions]);
   const [state, dispatch] = useReducer(playbackReducer, createPlaybackState(scene.id, scene.actions.length, sceneVersion));

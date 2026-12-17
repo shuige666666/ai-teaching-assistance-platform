@@ -4,7 +4,7 @@ import { resolveCourseBrief } from "@/lib/domain/course-brief";
 import type { CourseBrief, CourseBriefResolution, GenerationMetadata, SceneOutline } from "@/lib/domain/schemas";
 import { writeServerEvent } from "@/lib/observability/server-log";
 import { parseModelJson } from "./parse-json";
-import { assembleSceneOutlines, InvalidOutlineError, validateAndNormalizeOutline, validateOutlineSources, type OutlineValidationKind } from "./outline-schema";
+import { assembleSceneOutlines, InvalidOutlineError, validateAndNormalizeOutlineWithMeta, validateOutlineSources, type OutlineValidationKind } from "./outline-schema";
 import type { MaterialContextBlock } from "@/lib/materials/types";
 import { MATERIAL_GENERATION_RULES } from "@/lib/materials/context";
 import { buildOutlineUserPrompt, OUTLINE_PROMPT_VERSION, OUTLINE_SYSTEM_PROMPT } from "./prompts/outline.v2";
@@ -89,7 +89,11 @@ export async function generateOutline(
    */
   function validateResponse(value: unknown) {
     // 先检查模型输出的结构和课程级约束，再整理顺序与文本内容。
-    const output = validateAndNormalizeOutline(value, input.sceneCount, input.provisionalBrief.interactionMode);
+    const { output, originalOrders, rawKnowledgeComponents } = validateAndNormalizeOutlineWithMeta(
+      value,
+      input.sceneCount,
+      input.provisionalBrief.interactionMode,
+    );
     validateOutlineSources(output.outlines, input.materialContext ?? []);
     // 再按显式设置、模型检测结果和默认值的优先级确定最终课程要求。
     const resolved = resolveCourseBrief({
@@ -100,7 +104,7 @@ export async function generateOutline(
       modelWarnings: output.warnings,
       resolvedAt: Date.now(),
     });
-    return { output, resolved };
+    return { output, originalOrders, rawKnowledgeComponents, resolved };
   }
 
   /** 在单次请求预算内调用模型，并重试可自动重试的上游错误。 */
@@ -190,7 +194,7 @@ export async function generateOutline(
     brief: validated.resolved.brief,
     briefResolution: validated.resolved.resolution,
     // 8. 为每一项通过校验的大纲生成系统 ID，供后续生成场景时引用。
-    outlines: assembleSceneOutlines(validated.output),
+    outlines: assembleSceneOutlines(validated.output, validated.rawKnowledgeComponents, validated.originalOrders),
     metadata: {
       provider: successful.provider,
       model: successful.model,

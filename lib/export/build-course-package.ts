@@ -1,4 +1,5 @@
-import type { Course } from "@/lib/domain/schemas";
+import type { LearnerCourse, LearnerScene } from "@/lib/domain/learner-course";
+import type { Course, Scene } from "@/lib/domain/schemas";
 import { safeFilename, sceneHtmlFileName } from "./filename";
 import {
   hex,
@@ -37,11 +38,15 @@ function pptxTransparency(opacity: number | undefined): number | undefined {
   return opacity === undefined || opacity >= 1 ? undefined : Math.round((1 - opacity) * 100);
 }
 
+type ExportableCourse = Pick<Course, "title" | "status"> & {
+  scenes: ReadonlyArray<Scene | LearnerScene>;
+};
+
 /**
  * 把 ready/partial 课程打包为 ZIP（课程 PPTX + interactive/*.html）。
  * 纯只读转换：不写库、不改 revision；映射不了的元素跳过并计入降级清单。
  */
-export async function buildCoursePackage(course: Course, outputType: PackageOutputType): Promise<CoursePackage> {
+export async function buildCoursePackage(course: Course | LearnerCourse | ExportableCourse, outputType: PackageOutputType): Promise<CoursePackage> {
   const [{ default: PptxGenJS }, jszipModule] = await Promise.all([import("pptxgenjs"), import("jszip")]);
   const JSZip = jszipModule.default;
   const degradations: Degradations = new Map();
@@ -212,7 +217,7 @@ export async function buildCoursePackage(course: Course, outputType: PackageOutp
   };
 }
 
-function courseTitle(course: Course): string {
+function courseTitle(course: ExportableCourse): string {
   const theme = course.scenes.find((scene) => scene.type === "slide")?.content;
   return theme?.type === "slide" ? theme.canvas.theme.fontName : "Microsoft YaHei";
 }

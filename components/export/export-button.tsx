@@ -1,11 +1,12 @@
 "use client";
 
 import { Download } from "lucide-react";
+import type { LearnerCourse } from "@/lib/domain/learner-course";
 import type { Course } from "@/lib/domain/schemas";
 import { useExportZip } from "@/lib/export/use-export-zip";
 
 /** 课堂页导出入口：ready/partial 课程可导出 ZIP（课程 PPTX + interactive/*.html）。 */
-export function ExportButton({ course }: { course: Course }) {
+export function ExportButton({ course }: { course: Course | LearnerCourse }) {
   const { state, exportCourse } = useExportZip();
   const exportable = course.status === "ready" || course.status === "partial_failed";
   const disabled = !exportable || state.status === "working";

@@ -104,6 +104,10 @@ export class MySQLCourseFolderRepository implements CourseFolderRepository {
       const courseIds = rows.map((row) => row.course_id);
       if (mode === "delete_courses" && courseIds.length > 0) {
         const placeholders = courseIds.map(() => "?").join(", ");
+        await connection.execute<ResultSetHeader>(
+          `UPDATE generation_runs r JOIN courses c ON c.id = r.course_id SET r.course_title_snapshot = c.title WHERE r.course_id IN (${placeholders})`,
+          courseIds,
+        );
         await connection.execute<ResultSetHeader>(`DELETE FROM courses WHERE id IN (${placeholders})`, courseIds);
       }
       await connection.commit();

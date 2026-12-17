@@ -101,7 +101,11 @@ describe("材料进入生成与来源记录", () => {
     expect(new Set(course.scenes.map((scene) => scene.type))).toEqual(new Set(["slide", "interactive", "quiz"]));
     for (const scene of course.scenes) {
       const outline = course.outlines.find((item) => item.id === scene.outlineId)!;
-      expect(scene.sourceBlockIds).toEqual(outline.sourceBlockIds);
+      if (scene.type === "quiz") {
+        expect(scene.sourceBlockIds?.length).toBeGreaterThan(0);
+      } else {
+        expect(scene.sourceBlockIds).toEqual(outline.sourceBlockIds);
+      }
       const call = calls.find((item) => item.requestId === `scene-${scene.order}`)!;
       const expectedBlock = buildMaterialContext(materials).find((block) => block.id === scene.sourceBlockIds?.[0])!;
       expect(call.userPrompt).toContain(JSON.stringify(expectedBlock.text));

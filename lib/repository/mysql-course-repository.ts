@@ -1,6 +1,5 @@
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import type { Pool, PoolConnection } from "mysql2/promise";
-import { upgradeCourseV4ToV5 } from "@/lib/domain/course-upgrade";
 import { CourseSchema, CURRENT_SCHEMA_VERSION, type Course, type CourseSummary } from "@/lib/domain/schemas";
 import { getDatabasePool } from "@/lib/db/pool";
 import { validateCourseMaterials } from "@/lib/materials/validation";
@@ -41,7 +40,7 @@ function decodeJson<T>(value: unknown): T {
 /** 将数据库行恢复成 Course，并在返回业务层之前重新执行完整 Schema。 */
 function mapCourseRow(row: CourseRow): Course {
   const schemaVersion = Number(row.schema_version);
-  if (schemaVersion < 4) throw new LegacyCourseUnsupportedError();
+  if (schemaVersion < CURRENT_SCHEMA_VERSION) throw new LegacyCourseUnsupportedError();
   if (schemaVersion > CURRENT_SCHEMA_VERSION) throw new FutureCourseSchemaVersionError();
   try {
     // 1. 把数据库中的 JSON 还原成课程对象，并检查字段是否完整。
@@ -65,8 +64,7 @@ function mapCourseRow(row: CourseRow): Course {
       createdAt: Number(row.created_at),
       updatedAt: Number(row.updated_at),
     };
-    // v4 与 v5 只相差 Quiz 正确答案的标量/数组表示，读取时无损升级即可。
-    return CourseSchema.parse(schemaVersion === 4 ? upgradeCourseV4ToV5(storedCourse) : storedCourse);
+    return CourseSchema.parse(storedCourse);
   } catch (error) {
     throw new StoredCourseInvalidError({ cause: error });
   }
@@ -137,11 +135,11 @@ export class MySQLCourseRepository implements CourseRepository {
     return rows.length === 0 ? null : mapCourseRow(rows[0]);
   }
 
-  /** 读取并校验课程后生成首页摘要，避免 JSON 列绕开领域边界。 */
+  /** 读取并校验全部课程后生成首页摘要；若库内存在非 v7 数据则明确报错。 */
   async list(): Promise<CourseSummary[]> {
     let rows: CourseRow[];
     try {
-      [rows] = await this.pool.query<CourseRow[]>("SELECT * FROM courses WHERE schema_version IN (?, ?, ?) ORDER BY updated_at DESC", [4, 5, CURRENT_SCHEMA_VERSION]);
+      [rows] = await this.pool.query<CourseRow[]>("SELECT * FROM courses ORDER BY updated_at DESC");
     } catch (error) {
       rethrowQueryError(error);
     }
@@ -209,15 +207,8 @@ export class MySQLCourseRepository implements CourseRepository {
       }
       // 仅撤回教师确认有误的版本，与替换后的课程同事务发布。
       for (const questionId of options.withdrawQuestionIds ?? []) {
-        await connection.execute("INSERT INTO quiz_withdrawals (course_id,question_id,withdrawn_at) VALUES (?,?,?)",
-          [course.id,questionId,Date.now()]);
-      }
-      // 旧版课程没有答卷快照，沿用原先的清理方式。
-      if (options.clearQuizAttemptsForSceneId) {
-        await connection.execute<ResultSetHeader>(
-          "DELETE FROM quiz_attempts WHERE course_id = ? AND scene_id = ?",
-          [nextCourse.id, options.clearQuizAttemptsForSceneId],
-        );
+        await connection.execute("INSERT IGNORE INTO quiz_withdrawals (course_id,question_id,withdrawn_at) VALUES (?,?,?)",
+          [course.id, questionId, Date.now()]);
       }
       await connection.commit();
       return structuredClone(nextCourse);
@@ -240,12 +231,23 @@ export class MySQLCourseRepository implements CourseRepository {
     }
   }
 
-  /** 删除聚合根；作答与材料由数据库外键级联清理。 */
+  /** 删除聚合根前先固化 generation_runs 的课程标题快照；其余关联行由外键级联或置空。 */
   async delete(id: string): Promise<void> {
+    let connection: PoolConnection | undefined;
     try {
-      await this.pool.execute<ResultSetHeader>("DELETE FROM courses WHERE id = ?", [id]);
+      connection = await this.pool.getConnection();
+      await connection.beginTransaction();
+      await connection.execute<ResultSetHeader>(
+        "UPDATE generation_runs r JOIN courses c ON c.id = r.course_id SET r.course_title_snapshot = c.title WHERE r.course_id = ?",
+        [id],
+      );
+      await connection.execute<ResultSetHeader>("DELETE FROM courses WHERE id = ?", [id]);
+      await connection.commit();
     } catch (error) {
+      if (connection) await connection.rollback();
       rethrowQueryError(error);
+    } finally {
+      connection?.release();
     }
   }
 }

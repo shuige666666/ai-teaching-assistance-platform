@@ -16,7 +16,8 @@ export const UsageStatusSchema = z.enum(["complete", "partial", "unavailable"]);
 
 export const GenerationRunSchema = z.object({
   id: z.string().uuid(),
-  courseId: z.string().uuid(),
+  courseId: z.string().uuid().nullable(),
+  courseTitleSnapshot: z.string().min(1).max(120).optional(),
   runType: GenerationRunTypeSchema,
   status: GenerationRunStatusSchema,
   provider: z.string().min(1).optional(),
@@ -57,8 +58,10 @@ export function isTerminalGenerationRun(status: GenerationRunStatus) {
   return terminalGenerationRunStatuses.has(status);
 }
 
-export type GenerationRunCreateInput = Pick<GenerationRun,
-  "courseId" | "runType" | "status" | "baseRevision" | "requestedSceneCount" | "startedAt" | "updatedAt"
+export type GenerationRunCreateInput = {
+  courseId: string;
+} & Pick<GenerationRun,
+  "runType" | "status" | "baseRevision" | "requestedSceneCount" | "startedAt" | "updatedAt"
 > & Partial<Pick<GenerationRun,
   "provider" | "model" | "promptVersion" | "methodVersion" | "rootRequestId" | "config"
 >> & { courseTitle?: string };
@@ -108,7 +111,7 @@ export type UsageResponse = {
   byModel: Array<{ provider?: string; model?: string; runs: number; modelCalls: number; inputTokens?: number; outputTokens?: number; averageActiveDurationMs?: number }>;
   recentRuns: Array<{
     id: string;
-    courseId: string;
+    courseId: string | null;
     courseTitle: string;
     runType: GenerationRunType;
     status: GenerationRunStatus;

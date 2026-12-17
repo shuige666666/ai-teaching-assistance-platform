@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { AIAdapter } from "@/lib/ai/contracts";
+import { planTasksFromSlots } from "@/lib/domain/assessment";
 import { CourseSchema, type Course, type DomainError, type Scene, type SceneOutline } from "@/lib/domain/schemas";
 import { generateScene, SceneGenerationError } from "@/lib/generation/scene-pipeline";
 import { extractInteractiveAuthorHtml } from "@/lib/interactive/html-policy";
-import { selectSceneMaterialContext } from "@/lib/materials/context";
+import { collectQuizMaterialContext, selectSceneMaterialContext } from "@/lib/materials/context";
 import { MaterialError } from "@/lib/materials/types";
 import { CourseConflictError, type CourseRepository } from "@/lib/repository/course-repository";
 import type { GenerationRunTracker, SceneRunContext } from "./generation-run-tracker";
@@ -65,9 +66,14 @@ export class SceneGenerationService {
     private readonly generationRuns?: GenerationRunTracker,
   ) {}
 
-  /** 所有生成入口统一从服务端取原文，重试、修订和 Agent 插页也使用相同来源。 */
-  private async materialContext(courseId: string, outline: SceneOutline, instruction = "") {
-    return selectSceneMaterialContext(await this.repository.listMaterials(courseId), outline, instruction);
+  /** 所有生成入口统一从服务端取原文；末测按题位汇聚所测教学页的材料片段。 */
+  private async materialContext(course: Course, outline: SceneOutline, instruction = "") {
+    const materials = await this.repository.listMaterials(course.id);
+    if (outline.type === "quiz" && outline.assessmentPlan) {
+      const tasks = planTasksFromSlots(outline.assessmentPlan, outline.assessmentPlan.slots);
+      return collectQuizMaterialContext(materials, course, outline, tasks);
+    }
+    return selectSceneMaterialContext(materials, outline, instruction);
   }
 
   /** 运行失败的互动采用干净重生成，只发送错误背景，不向模型发送旧 HTML。 */
@@ -85,13 +91,13 @@ export class SceneGenerationService {
   /** 根据用户意见修订 ready 场景；仅当前旧场景会作为不可信参考发送给模型。 */
   async revise(courseId: string, outlineId: string, expectedRevision: number, requestId: string, options: {
     instruction: string;
-    confirmQuizAttemptDeletion?: boolean;
+    confirmQuizUpdate?: boolean;
     requestSignal?: AbortSignal;
   }): Promise<Course> {
     return this.replaceReadyScene(courseId, outlineId, expectedRevision, requestId, {
       kind: "revise",
       instruction: options.instruction.slice(0, 500),
-      confirmQuizAttemptDeletion: options.confirmQuizAttemptDeletion,
+      confirmQuizUpdate: options.confirmQuizUpdate,
       requestSignal: options.requestSignal,
     });
   }
@@ -104,7 +110,7 @@ export class SceneGenerationService {
     current = await recoverExpiredInsertOperation(this.repository, current, this.now());
     if (current.status !== "ready" || current.activeOperation) throw new SceneApplicationError("INVALID_COURSE_STATE", "只有没有生成任务的 ready 课程可以新增页面");
     if (current.outlines.length >= 8 || current.requestedSceneCount >= 8) throw new SceneApplicationError("INVALID_COURSE_STATE", "课程最多包含 8 个页面");
-    if (current.schemaVersion === 6 && (outline.type === "quiz" || position > current.outlines.length)) throw new SceneApplicationError("INVALID_COURSE_STATE", "请在末测前新增教学页");
+    if (outline.type === "quiz" || position > current.outlines.length) throw new SceneApplicationError("INVALID_COURSE_STATE", "请在末测前新增教学页");
     if (position < 1 || position > current.outlines.length + 1) throw new SceneApplicationError("INVALID_COURSE_STATE", `新增页位置必须在 1～${current.outlines.length + 1} 之间`);
     if (current.outlines.some((item) => item.id === outline.id)) throw new SceneApplicationError("INVALID_COURSE_STATE", "新增页 ID 与已有大纲冲突");
 
@@ -148,7 +154,7 @@ export class SceneGenerationService {
     try {
       // 3. 新增指令进入与已有场景相同的底层生成、修复、装配链。
       signal.throwIfAborted();
-      const scene = await generateScene(this.adapter, { course: generationCourse, outline: generationOutline, requestId, signal, materialContext: await this.materialContext(courseId, generationOutline, instruction), regeneration: { kind: "insert", instruction: instruction.slice(0, 500) } });
+      const scene = await generateScene(this.adapter, { course: generationCourse, outline: generationOutline, requestId, signal, materialContext: await this.materialContext(generationCourse, generationOutline, instruction), regeneration: { kind: "insert", instruction: instruction.slice(0, 500) } });
       signal.throwIfAborted();
       const latest = await this.repository.get(courseId);
       if (!latest || latest.revision !== registered.revision || latest.activeOperation?.id !== operationId) throw new CourseConflictError();
@@ -188,7 +194,7 @@ export class SceneGenerationService {
   /** 两个入口共用租约、候选校验和原子替换，避免并发语义出现分叉。 */
   private async replaceReadyScene(courseId: string, outlineId: string, expectedRevision: number, requestId: string, options:
     | { kind: "regenerate"; runtimeError: string; requestSignal?: AbortSignal }
-    | { kind: "revise"; instruction: string; confirmQuizAttemptDeletion?: boolean; requestSignal?: AbortSignal }
+    | { kind: "revise"; instruction: string; confirmQuizUpdate?: boolean; requestSignal?: AbortSignal }
   ): Promise<Course> {
     let current = await this.repository.get(courseId);
     if (!current) throw new SceneApplicationError("COURSE_NOT_FOUND", "课程不存在");
@@ -205,8 +211,8 @@ export class SceneGenerationService {
     if (options.kind === "regenerate" && oldScene.type !== "interactive") {
       throw new SceneApplicationError("INVALID_COURSE_STATE", "运行失败重生成只适用于 interactive 场景");
     }
-    if (options.kind === "revise" && oldScene.type === "quiz" && !options.confirmQuizAttemptDeletion) {
-      throw new SceneApplicationError("INVALID_COURSE_STATE", current.schemaVersion===6?"请先确认更新本场测验":"修订测验前必须确认清理本场旧作答记录");
+    if (options.kind === "revise" && oldScene.type === "quiz" && !options.confirmQuizUpdate) {
+      throw new SceneApplicationError("INVALID_COURSE_STATE", "请先确认更新本场测验");
     }
     if ((current.activeOperation && !expired) || (!["ready", "partial_failed"].includes(current.status) && !expired)) {
       throw new SceneApplicationError("INVALID_COURSE_STATE", "课程已有生成操作，请稍后刷新重试");
@@ -225,25 +231,45 @@ export class SceneGenerationService {
     const settledStatus = current.sceneProgress.every((item) => item.status === "ready") ? "ready" : "partial_failed";
     let upstreamCalls = 0;
     try {
-      // 2. 复用首次生成的预算、Prompt、解析和装配；不同入口只改变模型上下文。
+      // 2. 复用首次生成的预算、Prompt、解析和装配；测验修订保留旧题干去重与同题位 itemId。
       signal.throwIfAborted();
-      const scene = await generateScene(this.adapter, { course: registered, outline, requestId, signal, materialContext: await this.materialContext(courseId, outline),
+      const avoid = oldScene.type === "quiz" ? oldScene.content.questions.map((q) => q.prompt) : undefined;
+      let scene = await generateScene(this.adapter, {
+        course: registered,
+        outline,
+        requestId,
+        signal,
+        materialContext: await this.materialContext(registered, outline),
+        avoid,
         regeneration: options.kind === "regenerate"
           ? { kind: "regenerate", replacedSceneSummary: oldScene.summary, runtimeError: options.runtimeError }
-          : { kind: "revise", instruction: options.instruction, existingScene: buildRevisionReference(oldScene) } });
+          : { kind: "revise", instruction: options.instruction, existingScene: buildRevisionReference(oldScene) },
+      });
+      if (scene.type === "quiz" && oldScene.type === "quiz") {
+        scene = {
+          ...scene,
+          content: {
+            ...scene.content,
+            questions: scene.content.questions.map((q, idx) => {
+              const prev = oldScene.content.questions[idx];
+              return prev && prev.task.point.id === q.task.point.id ? { ...q, itemId: prev.itemId } : q;
+            }),
+          },
+        };
+      }
       upstreamCalls = scene.generation.upstreamCalls;
       signal.throwIfAborted();
       const latest = await this.repository.get(courseId);
       if (!latest || latest.revision !== registered.revision || latest.activeOperation?.id !== operationId) throw new CourseConflictError();
       signal.throwIfAborted();
-      // 3. 候选完整通过后才原子替换目标场景；新 id 让课堂清空旧播放/完成状态。
+      // 3. 候选完整通过后才原子替换目标场景；新 id 让课堂清空旧播放/完成状态，历史答卷保留。
       return await this.repository.save(CourseSchema.parse({
         ...latest, status: settledStatus, activeOperation: undefined,
         scenes: latest.scenes.map((item) => item.outlineId === outlineId ? scene : item),
         sceneProgress: latest.sceneProgress.map((item) => item.outlineId === outlineId ? { ...item, lastError: undefined, updatedAt: this.now() } : item),
         lastError: settledStatus === "ready" ? undefined : current.lastError,
         updatedAt: this.now(),
-      }), latest.revision, current.schemaVersion === 5 && options.kind === "revise" && oldScene.type === "quiz" ? { clearQuizAttemptsForSceneId: oldScene.id } : undefined);
+      }), latest.revision);
     } catch (error) {
       const failure = signal.aborted && !(error instanceof SceneGenerationError)
         ? new SceneGenerationError("AI_TIMEOUT", "场景替换已取消或超时，原场景已保留", true, upstreamCalls, undefined, { cause: error }) : error;
@@ -271,8 +297,8 @@ export class SceneGenerationService {
     if (!outline) throw new SceneApplicationError("OUTLINE_NOT_FOUND", "场景大纲不存在或不属于当前课程");
     const progress = current.sceneProgress.find((item) => item.outlineId === outlineId);
     // 避免对失败或尚未生成的页面出题。
-    if (current.schemaVersion === 6 && outline.type === "quiz" && current.sceneProgress.some(p=>p.outlineId!==outlineId && p.status!=="ready")) {
-      throw new SceneApplicationError("INVALID_COURSE_STATE","请先补齐测验前的教学页");
+    if (outline.type === "quiz" && current.sceneProgress.some((p) => p.outlineId !== outlineId && p.status !== "ready")) {
+      throw new SceneApplicationError("INVALID_COURSE_STATE", "请先补齐测验前的教学页");
     }
     // 3. 检查这一场是否处于可以生成或重试的状态。
     const expiredOperation = current.activeOperation?.stage === "scene" && current.activeOperation.outlineId === outlineId && current.activeOperation.expiresAt <= this.now();
@@ -316,12 +342,36 @@ export class SceneGenerationService {
     let attemptMetadata: Scene["generation"] | undefined;
     try {
       // 6. 调用 generateScene()，让模型生成这一场的内容和 Action。
-      const scene = await generateScene(this.adapter, { course: registered, outline, requestId, signal, materialContext: await this.materialContext(courseId, outline) });
+      const scene = await generateScene(this.adapter, {
+        course: registered,
+        outline,
+        requestId,
+        signal,
+        materialContext: await this.materialContext(registered, outline),
+        allowQuizShrink: outline.type === "quiz",
+      });
       attemptMetadata = scene.generation;
       // 7. 再次读取课程，确认这次操作仍然有效。
       const latest = await this.repository.get(courseId);
       if (!latest || latest.revision !== registered.revision || latest.activeOperation?.id !== operationId) throw new CourseConflictError();
       const now = this.now();
+      const nextOutlines =
+        outline.type === "quiz" &&
+        scene.type === "quiz" &&
+        outline.assessmentPlan &&
+        scene.content.questions.length < outline.assessmentPlan.slots.length
+          ? latest.outlines.map((item) =>
+              item.id === outlineId && item.assessmentPlan
+                ? {
+                    ...item,
+                    assessmentPlan: {
+                      ...item.assessmentPlan,
+                      slots: scene.content.questions.map((q) => q.task.point.id),
+                    },
+                  }
+                : item,
+            )
+          : latest.outlines;
       const nextProgress = latest.sceneProgress.map((item) => item.outlineId === outlineId ? { ...item, status: "ready" as const, lastError: undefined, updatedAt: now } : item);
       // 8. 把新场景放进 scenes，并按大纲顺序排列。
       const nextScenes = [...latest.scenes.filter((item) => item.outlineId !== outlineId), scene].sort((a, b) => a.order - b.order);
@@ -330,6 +380,7 @@ export class SceneGenerationService {
       // 9. 如果全部场景都完成，课程状态改为 ready；否则保持生成中或部分失败。
       const saved = await this.repository.save(CourseSchema.parse({
         ...latest,
+        outlines: nextOutlines,
         status: allReady ? "ready" : hasFailure ? "partial_failed" : "generating",
         scenes: nextScenes,
         sceneProgress: nextProgress,

@@ -33,6 +33,7 @@ export class InMemoryGenerationRunRepository implements GenerationRunRepository 
     if (input.courseTitle) this.courseTitles.set(input.courseId, input.courseTitle);
     const run = GenerationRunSchema.parse({
       ...input,
+      courseTitleSnapshot: input.courseTitle,
       id: randomUUID(),
       succeededSceneCount: 0,
       failedSceneCount: 0,
@@ -111,11 +112,18 @@ export class InMemoryGenerationRunRepository implements GenerationRunRepository 
   async listForUsage(startedAtFrom?: number): Promise<GenerationRunWithCourse[]> {
     return [...this.runs.values()]
       .filter((run) => startedAtFrom === undefined || run.startedAt >= startedAtFrom)
-      .map((run) => ({ ...clone(run), courseTitle: this.courseTitles.get(run.courseId) ?? "未命名课程" }));
+      .map((run) => ({
+        ...clone(run),
+        courseTitle: (run.courseId ? this.courseTitles.get(run.courseId) : undefined) ?? run.courseTitleSnapshot ?? "已归档课程",
+      }));
   }
 
-  async deleteByCourseId(courseId: string) {
-    for (const [id, run] of this.runs) if (run.courseId === courseId) this.runs.delete(id);
+  async archiveByCourseId(courseId: string, titleSnapshot?: string) {
+    const knownTitle = titleSnapshot ?? this.courseTitles.get(courseId);
+    for (const [id, run] of this.runs) {
+      if (run.courseId !== courseId) continue;
+      this.runs.set(id, { ...run, courseId: null, courseTitleSnapshot: knownTitle ?? run.courseTitleSnapshot });
+    }
     this.courseTitles.delete(courseId);
   }
 }

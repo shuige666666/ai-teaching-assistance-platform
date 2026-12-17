@@ -1,7 +1,7 @@
 # 07. 当前开发状态
 
 > 本文记录已经进入正式调用链并通过验证的能力。目标设计仍以 01～06 文档为准；本文不把后续计划描述成已实现功能。
-> 最后更新：2026-12-07。当前已完成 M1～M11、M12.0～M12.4、PPT 可编辑保真优化、整课生成运行指标与简易用量面板、轻量课程库管理、课程记忆一致性、互动脚本语法检查、教学材料驱动生成、分段讲解与画面联动；本轮将课堂侧边对话统一升级为「智能对话」双模式（答疑讲解 / 课程修订）并补充教材查阅与 KaTeX 公式渲染。教学内容和互动语义仍需人工判断。
+> 最后更新：2026-12-17。当前已完成 **Stage 4.6（A～F）全部阶段：知识点分层与 Course v7 单版本契约收口、011 用量保留（方案 2B）、Stage 4.5 审查 B 类问题修复、隔离库真实 DeepSeek 对照评测、原库旧课程清理与 9 门正式 v7 课程重建**，现已具备进入 Stage 5 知识追踪接入的条件；此前里程碑包括 Stage 4.5、M1～M12、PPT 可编辑保真优化、整课生成运行指标、轻量课程库管理与教学材料驱动生成。教学内容与知识点合理性仍需人工判断。
 
 ## 1. 当前结论
 
@@ -32,6 +32,15 @@ MySQL 现在是课程事实的唯一运行时来源。`InMemoryCourseRepository`
 ## 2. 当前能力快照与最近变更
 
 ### 2.1 最近里程碑（按当前版本由新到旧）
+
+2026-12-17 测验与练习批生成弹性与重试收口（保持 `scene-quiz.v3.3`，零数据库迁移）：
+- **规则与架构**：确认同一考点、同一命题动作本身合法；`allocatePracticeTasks` 优先覆盖末测未测到的考点并偏移命题动作，少考点场景自动复用。`question-batch.ts` 的草稿解析改为剥离模型偶发多余字段（如 `reasonsNote`）再做严格契约校验，内部增至 3 轮并按脱敏错误码记录结构化日志。
+- **区分重复分级与自动重试/缩减**：在严格保留独立盲解答案一致、本卷唯一与不同模板底线的前提下，独立练习遇到部分失败时改为**先落库已过审题 → 失败题后台换动作/换考点并逐步允许跨会话历史重复兜底与改单选重试 → 耗尽重试后有已过审题则自动缩减题数（≥1 题，透出说明横幅），0 题或上游网络/服务异常则绝不缩减**；首次生成 4～5 题末测若顽固题未收敛且已有 ≥3 题通过，同步缩减并更新 `assessmentPlan.slots`（修订已有末测与单题换题仍保持原题量）。
+
+2026-12-17 Stage 4.6 知识点分层、Course v7 单版本收口、真实模型评测与课程库重建（4.6A～4.6F 全部完成）：
+- **4.6A～4.6D 与 011 用量保留（方案 2B）**：全量收敛到 `CURRENT_SCHEMA_VERSION = 7`，清理旧版兼容代码、`quiz-attempts` 路由及 `QuizRenderer`；新增 `outline.v2.7` KC 建议与简化两态四操作 `KnowledgeMapEditor`、`scene-quiz.v3.3`、独立 `QuizSessionRepository`、练习 `scope`（`all / kcs+preferPointIds / points`）与防抖草稿/错误同步恢复/按 KC 分组回顾/讲解回看返回横幅；`011` 迁移通过 `course_id ON DELETE SET NULL` + `course_title_snapshot` 保留已删课历史用量。
+- **4.6E 真实 DeepSeek 评测**：在隔离库 `ai_teaching_v7_dev` 完成 *Java 线程池* 与 *栈与队列* 全链路冒烟、Stage 5 离线映射重构样例 [stage5-mapping-sample.json](eval/runs/quiz46/stage5-mapping-sample.json)，并在 6 门冻结公开课上完成 `scene-quiz.v3.3` 对照评测（14/18 组交付，51 题双版本配对难度匹配由 60.8% 升至 64.7%，`weak=0`、`lengthCue=0`）。
+- **4.6F 原库清理与 9 门正式 v7 课程重建**：备份原库 `ai_teaching` 并完成 `010`+`011` 迁移后事务删除 47 门 v1–v5 旧课，15 条历史 `generation_runs` 完整保留且调用与 token 总量精确对账；串行生成 9 门正式 `ready` v7 课程（含 2 门外部未调优新课 *二分查找与边界处理* 与 *操作系统虚拟内存与分页机制*，共 30 个 `confirmed` KC、98 个考点、0 `provisional`、36 道末测盲审全部 `weak=0, repeat=""`），库内 `quiz_sessions=0, quiz_attempts=0`，详见 [stage-4.6-evaluation.md](stage-plans/stage-4.6-evaluation.md)。
 
 2026-12-07 课堂「智能对话」双模式与对话优化：顶栏与抽屉统一更名为「智能对话」，同一侧栏与会话历史支持切换「答疑讲解」（默认，只读）与「课程修订」双模式，零数据库迁移。答疑模式在服务端物理屏蔽所有写工具并在执行层兜底拦截，同时将 `CourseBrief`、紧凑页面目录和当前页精简内容/讲稿快照注入上下文；新增只读工具 `read_materials`（有上传材料时动态注册）以按页来源或关键词查阅 `course_materials` 原文；正文 Markdown 接入 `katex` / `remark-math` / `rehype-katex`（不开放 `rehype-raw`），预处理兼容 `\[...\]`、`\(...\)` 与独立单行 `$$...$$` 并跳过代码块；顺手修复中文输入法合成态回车误发、流式末帧 `choices: []` 丢弃 `usage`、`visibleSceneText` 富文本标签影响 `grep_stage`、历史用户消息缺少当时页标注，补齐 `read_stage(schemaFor)` 的 `code / shape / line` 示例，按模式区分温度（答疑 `0.4` / 修订 `0.2`），并清理 M10 遗留旧「修订本场」弹窗死代码。验证：`pnpm lint`（0 error）、`tsc --noEmit`、`pnpm test`（41 文件 / 255 项）、`pnpm test:db`（26 项真实 MySQL）、`pnpm build` 与 Chromium E2E（1/1，控制台 0 error）全部通过；另在隔离临时课程上完成 5 轮真实 `deepseek-v4-flash` 浏览器实测（覆盖默认答疑与公式渲染、`read_materials` 原文参数引用、答疑模式防误改、同会话切修订模式 `read → patch → read` 实时刷新讲稿、跨页测验不剧透引导、全部轮次 token 统计与刷新恢复，临时课程测后已清理；并在实测中发现并修复 DeepSeek 独立单行 `$$...$$` 被 `remark-math` 识别为行内公式而非 `.katex-display` 块级公式的问题）。真实教学内容质量仍需人工核对。
 

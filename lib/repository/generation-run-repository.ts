@@ -20,5 +20,5 @@ export interface GenerationRunRepository {
   }): Promise<GenerationRun | null>;
   supersedeOpenCourseGeneration(courseId: string, at: number): Promise<void>;
   listForUsage(startedAtFrom?: number): Promise<GenerationRunWithCourse[]>;
-  deleteByCourseId(courseId: string): Promise<void>;
+  archiveByCourseId(courseId: string, titleSnapshot?: string): Promise<void>;
 }

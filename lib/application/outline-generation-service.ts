@@ -1,9 +1,9 @@
-import {coursePoints,makePlan} from "@/lib/domain/assessment";
+import { findQuizOutline, resolveEditedAssessmentPlan } from "@/lib/domain/assessment";
 import { randomUUID } from "node:crypto";
 import type { AIAdapter } from "@/lib/ai/contracts";
 import { CourseSchema, type Course, type DomainError, type SceneOutline } from "@/lib/domain/schemas";
 import { generateOutline, OutlineGenerationError } from "@/lib/generation/outline-pipeline";
-import { validateEditedOutline, validateOutlineSources } from "@/lib/generation/outline-schema";
+import { InvalidOutlineError, validateEditedOutline, validateOutlineSources } from "@/lib/generation/outline-schema";
 import { buildMaterialContext } from "@/lib/materials/context";
 import { MaterialError } from "@/lib/materials/types";
 import { CourseConflictError, type CourseRepository } from "@/lib/repository/course-repository";
@@ -140,12 +140,22 @@ export class OutlineGenerationService {
       throw new OutlineApplicationError("INVALID_COURSE_STATE", "不能通过编辑接口修改大纲 ID、类型、角色或顺序");
     }
     // 3. 校验用户修改后的标题、目标和关键点。
-    const validated = validateEditedOutline(courseTitle, outlines, current.requestedSceneCount, current.brief.interactionMode, current.schemaVersion === 5);
-    // 重新从已校验的大纲建立来源映射，避免编辑提交过时或伪造的知识点。
-    const last=validated.outlines.at(-1);
-    if(current.schemaVersion===6 && last){
-      const slots=last.assessmentPlan?.slots;
-      last.assessmentPlan=makePlan(coursePoints(validated.outlines),slots?.length,slots);
+    const validated = validateEditedOutline(courseTitle, outlines, current.requestedSceneCount, current.brief.interactionMode);
+    // 保留人工分组与稳定 ID，只解析 tmp: 新增标识并校验来源与归属，禁止保存时整表重建。
+    const previousPlan = findQuizOutline(current.outlines)?.assessmentPlan;
+    const last = findQuizOutline(validated.outlines);
+    if (last && previousPlan) {
+      const validTeachingOutlineIds = new Set(validated.outlines.filter((o) => o.type !== "quiz").map((o) => o.id));
+      try {
+        last.assessmentPlan = resolveEditedAssessmentPlan(
+          last.assessmentPlan ?? previousPlan,
+          previousPlan,
+          validTeachingOutlineIds,
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "知识点与考点清单无效";
+        throw new InvalidOutlineError([{ path: "outlines.assessmentPlan", message }], { cause: error });
+      }
     }
     validateOutlineSources(validated.outlines, buildMaterialContext(await this.repository.listMaterials(courseId)));
     // 4. 保存修改后的大纲，并把课程版本号加一。
