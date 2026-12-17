@@ -80,7 +80,7 @@ function editableScene(scene: Scene): unknown {
 
 const structureGuides = {
   slide: "可编辑 content.canvas.theme/background/elements 与 actions。已有元素 id/type 必须保留；新增或删除元素使用 add_element/delete_element。每个 speech 对应一段讲稿，focusElementIds 可引用本页最多 4 个元素 ID；修改讲稿时保留或同步调整聚焦。新增可选字段可整体 set 对应 action 或 actions；不要把生成期 ref 写入课程。删除目标后需复查讲稿。",
-  quiz: "末测固定在最后一页，保持原题量与各题知识点/考点归属（禁止改写 itemId、task.mapVersion/kc/point/action/complexity 与 actions）。选项 ID 与 correctOptionIds 必须对应，支持修改题面、选项、解析、task.hint 与 task.reasons；修改需要确认。",
+  quiz: "末测固定在最后一页，支持在 3～5 题范围内增删或改题，保存时系统自动同步 assessmentPlan.slots、摘要与引导语。已有题目仍禁止改写 itemId、task.mapVersion/kc/point/action/complexity 与 actions；新增题须指定本课 assessmentPlan 中有效的 point。选项 ID 与 correctOptionIds 必须对应，支持修改题面、选项、解析、task.hint 与 task.reasons；修改需要确认。",
   interactive: "html 为作者源码，保存时平台会重新注入 CSP 与运行时。可编辑 fallback、html 与 actions，不能改变 widgetType/runtimeContractVersion。",
 };
 

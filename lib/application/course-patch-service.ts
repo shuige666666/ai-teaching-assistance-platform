@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AgentApplicationError } from "@/lib/agent/contracts";
+import { nextTaskAction } from "@/lib/domain/assessment";
 import { buildQuizQuestions, toEditableQuizQuestions } from "@/lib/domain/quiz-question-builder";
-import { ActionSchema, CourseSchema, SceneSchema, type Scene } from "@/lib/domain/schemas";
+import { ActionSchema, CourseSchema, SceneSchema, type Course, type Scene } from "@/lib/domain/schemas";
 import { PPTElementSchema } from "@/lib/domain/slide-schemas";
 import { postProcessInteractiveHtml, extractInteractiveAuthorHtml } from "@/lib/interactive/html-policy";
 import { sanitizeSlideText } from "@/lib/slides/normalize-slide";
@@ -152,6 +153,16 @@ function quizComparable(scene: Extract<Scene, { type: "quiz" }>) {
   return toEditableQuizQuestions(scene.content);
 }
 
+function syncQuizOutlineSlots(course: Course, scene: Scene): Course["outlines"] {
+  if (scene.type !== "quiz") return course.outlines;
+  const nextSlots = scene.content.questions.map((q) => q.task.point.id);
+  return course.outlines.map((outline) =>
+    outline.id === scene.outlineId && outline.assessmentPlan
+      ? { ...outline, assessmentPlan: { ...outline.assessmentPlan, slots: nextSlots } }
+      : outline,
+  );
+}
+
 export class CoursePatchService {
   constructor(private readonly repository: CourseRepository, private readonly now: () => number = Date.now) {}
 
@@ -235,22 +246,75 @@ export class CoursePatchService {
     if (original.type === "quiz") {
       const rawScene = SceneSchema.parse({ ...candidate, updatedAt: Math.max(this.now(), original.updatedAt) });
       if (rawScene.type !== "quiz") throw new AgentApplicationError("INVALID_ARGUMENT", "页面类型不能修改");
-      quizQuestionsChanged = JSON.stringify(quizComparable(original)) !== JSON.stringify(quizComparable(rawScene));
+      const plan = current.outlines.find((item) => item.id === original.outlineId)?.assessmentPlan;
+      const originalById = new Map(original.content.questions.map((q) => [q.id, q]));
+      const pointById = new Map(plan?.points.map((pt) => [pt.id, pt]) ?? []);
+      const kcById = new Map(plan?.kcs.map((kc) => [kc.id, kc]) ?? []);
+      const seenRawIds = new Set<string>();
+      const editableList = quizComparable(rawScene);
+
+      quizQuestionsChanged =
+        rawScene.content.questions.length !== original.content.questions.length ||
+        JSON.stringify(quizComparable(original)) !== JSON.stringify(editableList);
+
       if (quizQuestionsChanged) {
-        (candidate.content as { questions: unknown[] }).questions = buildQuizQuestions(quizComparable(rawScene), original.content);
+        (candidate.content as { questions: unknown[] }).questions = rawScene.content.questions.map((rawQ, idx) => {
+          if (seenRawIds.has(rawQ.id)) {
+            throw new AgentApplicationError("INVALID_ARGUMENT", "测验题目 ID 不能重复");
+          }
+          seenRawIds.add(rawQ.id);
+          const editable = editableList[idx];
+          const prev = originalById.get(rawQ.id);
+          if (prev) {
+            return buildQuizQuestions([editable], { type: "quiz", questions: [prev] })[0];
+          }
+          const point = pointById.get(rawQ.task.point.id);
+          const kc = point ? kcById.get(point.kcId) : undefined;
+          if (!plan || !point || !kc) {
+            throw new AgentApplicationError("INVALID_ARGUMENT", "新增题目必须指定本课 assessmentPlan 中有效的 task.point.id");
+          }
+          const [built] = buildQuizQuestions([editable]);
+          return {
+            ...built,
+            itemId: built.id,
+            task: {
+              mapVersion: plan.mapVersion,
+              kc: { id: kc.id, name: kc.name, status: kc.status },
+              point,
+              action: rawQ.task.action || nextTaskAction("概念辨析", idx),
+              complexity: rawQ.task.complexity,
+              ...(editable.hint ? { hint: editable.hint } : {}),
+              ...(editable.reasons ? { reasons: editable.reasons } : {}),
+            },
+          };
+        });
       }
     }
 
     const candidateScene = SceneSchema.parse({ ...candidate, id: original.id, courseId: original.courseId, outlineId: original.outlineId, type: original.type, createdAt: original.createdAt, updatedAt: Math.max(this.now(), original.updatedAt) });
     if (candidateScene.type === "quiz" && original.type === "quiz") {
-      // 末测引导语和摘要由系统固定维护，不随题目补丁写入正确答案。
-      candidateScene.actions = original.actions;
-      candidateScene.summary = original.summary;
+      // 末测引导语和摘要由系统固定维护，题数变化时同步更新计数，不随题目补丁写入正确答案。
+      const countChanged = candidateScene.content.questions.length !== original.content.questions.length;
+      candidateScene.actions = countChanged
+        ? original.actions.map((action, idx) =>
+            idx === 0 && action.type === "speech"
+              ? { ...action, text: `共 ${candidateScene.content.questions.length} 道题，交卷前可修改答案，交卷后查看解析。` }
+              : action,
+          )
+        : original.actions;
+      candidateScene.summary = countChanged
+        ? `课程测验，共 ${candidateScene.content.questions.length} 题`
+        : original.summary;
     } else {
       candidateScene.summary = refreshPatchedSceneSummary(original, candidateScene);
     }
     if (candidateScene.summary !== original.summary) changedPaths.push("/summary");
-    const candidateCourse = CourseSchema.parse({ ...current, scenes: current.scenes.map((scene) => scene.id === original.id ? candidateScene : scene), updatedAt: Math.max(this.now(), current.updatedAt) });
+    const candidateCourse = CourseSchema.parse({
+      ...current,
+      outlines: syncQuizOutlineSlots(current, candidateScene),
+      scenes: current.scenes.map((scene) => scene.id === original.id ? candidateScene : scene),
+      updatedAt: Math.max(this.now(), current.updatedAt),
+    });
     void candidateCourse;
     return { courseId, sceneId: original.id, baseRevision: current.revision, candidateScene, quizQuestionsChanged, changedPaths: [...new Set(changedPaths)], warnings, summary: input.intent };
   }
@@ -269,7 +333,12 @@ export class CoursePatchService {
       prepared.candidateScene.outlineId !== existing.outlineId ||
       prepared.candidateScene.type !== existing.type
     ) throw new AgentApplicationError("INVALID_ARGUMENT", "冻结候选页的服务端身份与当前页面不一致");
-    const candidate = CourseSchema.parse({ ...current, scenes: current.scenes.map((scene) => scene.id === prepared.sceneId ? prepared.candidateScene : scene), updatedAt: Math.max(this.now(), current.updatedAt) });
+    const candidate = CourseSchema.parse({
+      ...current,
+      outlines: syncQuizOutlineSlots(current, prepared.candidateScene),
+      scenes: current.scenes.map((scene) => scene.id === prepared.sceneId ? prepared.candidateScene : scene),
+      updatedAt: Math.max(this.now(), current.updatedAt),
+    });
     const saved = await this.repository.save(candidate, current.revision);
     return { beforeRevision: current.revision, afterRevision: saved.revision, affectedSceneIds: [prepared.sceneId], changedPaths: prepared.changedPaths, warnings: prepared.warnings, changeSummary: prepared.summary };
   }

@@ -261,7 +261,7 @@ export function ClassroomRuntime({ course: initialCourse, initialIndex = 0 }: { 
 
   return (
     <main
-      className={`classroom-shell${agentOpen && !finalQuiz ? " classroom-shell--agent-open" : ""}`}
+      className={`classroom-shell${agentOpen ? " classroom-shell--agent-open" : ""}`}
       style={{ "--agent-drawer-width": `${agentDrawerWidth}px`, "--narration-panel-width": `${narrationPanelWidth}px` } as CSSProperties}
     >
       <header className="classroom-header">
@@ -271,7 +271,7 @@ export function ClassroomRuntime({ course: initialCourse, initialIndex = 0 }: { 
           <small>REV.{course.revision} · {(course.scenes[0]?.generation.provider ?? "unknown").toUpperCase()}{isPartialPreview ? " · PARTIAL PREVIEW" : ""}</small>
         </div>
         <div className="classroom-actions">
-          {!finalQuiz && <button
+          <button
             className={`classroom-agent-switch${agentOpen ? " is-active" : ""}`}
             type="button"
             role="switch"
@@ -283,8 +283,8 @@ export function ClassroomRuntime({ course: initialCourse, initialIndex = 0 }: { 
             <Bot aria-hidden="true" />
             <span className="classroom-agent-switch__label">智能对话</span>
             <span className="classroom-agent-switch__track" aria-hidden="true"><i /></span>
-          </button>}
-          {!finalQuiz && <SceneMaterialSources key={scene.id} scene={scene} />}
+          </button>
+          <SceneMaterialSources key={scene.id} scene={scene} />
           <ExportButton course={course} />
           <Link className="toolbar-button exit-link" href={`/generation/${course.id}`} title="返回课程制作页"><LogOut aria-hidden="true" /><span className="toolbar-button__label">退出课堂</span></Link>
         </div>
@@ -410,7 +410,7 @@ export function ClassroomRuntime({ course: initialCourse, initialIndex = 0 }: { 
       </div>
 
       <CourseAgentDrawer
-        open={agentOpen && !finalQuiz}
+        open={agentOpen}
         courseId={course.id}
         courseTitle={course.title}
         courseRevision={course.revision}

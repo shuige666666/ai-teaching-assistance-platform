@@ -1,13 +1,22 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
-import type { EditableQuizQuestion } from "@/lib/domain/quiz-edit";
+import type { KnowledgeComponent, Point } from "@/lib/domain/assessment";
+import type { EditableQuizQuestion, EditQuizQuestionItem } from "@/lib/domain/quiz-edit";
 import { toEditableQuizQuestions } from "@/lib/domain/quiz-question-builder";
 import type { Scene } from "@/lib/domain/schemas";
 
 type QuizScene = Extract<Scene, { type: "quiz" }>;
 export type RetiredQuestionItem = { id: string; prompt: string; pointName?: string; updatedAt: number };
+
+type DraftRow = {
+  key: string;
+  sourceQuestionId?: string;
+  pointId: string;
+  question: EditableQuizQuestion;
+};
 
 export function QuizEditDialog({
   scene,
@@ -15,30 +24,53 @@ export function QuizEditDialog({
   onSave,
   onReplace,
   sources,
+  kcs = [],
+  points = [],
   retired = [],
 }: {
   scene: QuizScene;
   sources?: { id: string; order: number; title: string }[];
+  kcs?: KnowledgeComponent[];
+  points?: Point[];
   retired?: RetiredQuestionItem[];
   onReplace: (index: number) => Promise<EditableQuizQuestion>;
   onClose: () => void;
-  onSave: (questions: EditableQuizQuestion[], withdrawn: string[]) => Promise<void>;
+  onSave: (questions: EditQuizQuestionItem[], withdrawn: string[]) => Promise<void>;
 }) {
   const initialDrafts = useMemo(() => toEditableQuizQuestions(scene.content), [scene.content]);
-  const [questions, setQuestions] = useState<EditableQuizQuestion[]>(() => initialDrafts);
+  const initialBySourceId = useMemo(
+    () => new Map(scene.content.questions.map((q, idx) => [q.id, initialDrafts[idx]])),
+    [scene.content.questions, initialDrafts],
+  );
+  const originalById = useMemo(
+    () => new Map(scene.content.questions.map((q) => [q.id, q])),
+    [scene.content.questions],
+  );
+  const kcById = useMemo(() => new Map(kcs.map((k) => [k.id, k])), [kcs]);
+  const pointById = useMemo(() => new Map(points.map((p) => [p.id, p])), [points]);
+
+  const [items, setItems] = useState<DraftRow[]>(() =>
+    scene.content.questions.map((q, idx) => ({
+      key: q.id,
+      sourceQuestionId: q.id,
+      pointId: q.task.point.id,
+      question: initialDrafts[idx],
+    })),
+  );
   const [withdrawn, setWithdrawn] = useState<string[]>([]);
   const [confirmed, setConfirmed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
 
   const hasDuplicatePrompts = useMemo(() => {
-    const trimmed = questions.map((q) => q.prompt.trim());
+    const trimmed = items.map((item) => item.question.prompt.trim());
     return new Set(trimmed).size !== trimmed.length;
-  }, [questions]);
+  }, [items]);
 
   const valid = useMemo(() => {
-    if (hasDuplicatePrompts) return false;
-    return questions.every((question) => {
+    if (items.length < 3 || items.length > 5 || hasDuplicatePrompts) return false;
+    return items.every(({ sourceQuestionId, pointId, question }) => {
+      if (!sourceQuestionId && !pointById.has(pointId)) return false;
       const answers = new Set(question.correctOptionIndexes);
       const reasonsValid = !question.reasons || (
         question.reasons.length === question.options.length &&
@@ -50,10 +82,42 @@ export function QuizEditDialog({
         && (question.type === "single_choice" ? answers.size === 1 : answers.size >= 2)
         && reasonsValid;
     });
-  }, [hasDuplicatePrompts, questions]);
+  }, [hasDuplicatePrompts, items, pointById]);
+
+  function updateItem(index: number, update: (row: DraftRow) => DraftRow) {
+    setItems((current) => current.map((row, rowIndex) => (rowIndex === index ? update(row) : row)));
+  }
 
   function updateQuestion(index: number, update: (question: EditableQuizQuestion) => EditableQuizQuestion) {
-    setQuestions((current) => current.map((question, questionIndex) => (questionIndex === index ? update(question) : question)));
+    updateItem(index, (row) => ({ ...row, question: update(row.question) }));
+  }
+
+  function addQuestion() {
+    if (items.length >= 5 || points.length === 0 || saving) return;
+    const usedPointIds = new Set(items.map((item) => item.pointId));
+    const defaultPoint = points.find((pt) => !usedPointIds.has(pt.id)) ?? points[0];
+    const key = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? `new-${crypto.randomUUID()}`
+      : `new-${Date.now()}-${items.length}`;
+    setItems((current) => [
+      ...current,
+      {
+        key,
+        pointId: defaultPoint.id,
+        question: {
+          type: "single_choice",
+          prompt: "",
+          options: ["", "", "", ""],
+          correctOptionIndexes: [0],
+          explanation: "",
+        },
+      },
+    ]);
+  }
+
+  function removeQuestion(index: number) {
+    if (items.length <= 3 || saving) return;
+    setItems((current) => current.filter((_, itemIndex) => itemIndex !== index));
   }
 
   function removeOption(questionIndex: number, optionIndex: number) {
@@ -94,11 +158,13 @@ export function QuizEditDialog({
     setSaving(true);
     setError(undefined);
     try {
-      const normalized: EditableQuizQuestion[] = questions.map((question) => {
+      const normalized: EditQuizQuestionItem[] = items.map(({ sourceQuestionId, pointId, question }) => {
         const cleanedHint = question.hint?.trim();
         const cleanedReasons = question.reasons?.map((r) => r.trim());
         const hasAllReasons = cleanedReasons && cleanedReasons.length === question.options.length && cleanedReasons.every(Boolean);
         return {
+          ...(sourceQuestionId ? { sourceQuestionId } : {}),
+          pointId,
           type: question.type,
           prompt: question.prompt.trim(),
           options: question.options.map((option) => option.trim()),
@@ -115,7 +181,7 @@ export function QuizEditDialog({
     }
   }
 
-  return (
+  const dialogNode = (
     <div className="scene-regeneration-backdrop" role="presentation">
       <section className="quiz-editor-dialog dialog" role="dialog" aria-modal="true" aria-labelledby="quiz-editor-title">
         <header className="dialog-head">
@@ -127,16 +193,22 @@ export function QuizEditDialog({
             <X aria-hidden="true" />
           </button>
         </header>
-        <p className="quiz-editor-intro">手动编辑免费，AI 换题会调用模型。保存后只对新答卷生效，历史答卷保留原题快照。</p>
+        <p className="quiz-editor-intro">
+          支持在 3～5 题范围内增删或修改题目。手动编辑免费，AI 换题会调用模型；保存后同步更新末测题量与出题计划，历史答卷保留原题快照。
+        </p>
         <form onSubmit={submit}>
           <div className="quiz-editor-list">
-            {questions.map((question, questionIndex) => {
-              const originalQuestion = scene.content.questions[questionIndex];
-              const task = originalQuestion.task;
-              const source = sources?.find((page) => page.id === task.point.outlineId);
-              const unchanged = JSON.stringify(question) === JSON.stringify(initialDrafts[questionIndex]);
+            {items.map((item, questionIndex) => {
+              const { question, sourceQuestionId, pointId } = item;
+              const originalQuestion = sourceQuestionId ? originalById.get(sourceQuestionId) : undefined;
+              const savedIndex = sourceQuestionId ? scene.content.questions.findIndex((q) => q.id === sourceQuestionId) : -1;
+              const task = originalQuestion?.task;
+              const source = task ? sources?.find((page) => page.id === task.point.outlineId) : undefined;
+              const unchanged = sourceQuestionId
+                ? JSON.stringify(question) === JSON.stringify(initialBySourceId.get(sourceQuestionId))
+                : false;
               return (
-                <fieldset className="quiz-editor-card" key={originalQuestion.id}>
+                <fieldset className="quiz-editor-card" key={item.key}>
                   <legend>第 {questionIndex + 1} 题</legend>
                   <div className="quiz-editor-card-head">
                     <label>
@@ -156,49 +228,85 @@ export function QuizEditDialog({
                         <option value="multiple_choice">多选题</option>
                       </select>
                     </label>
-                    <small>
-                      {task.kc.name} › {task.point.name}
-                    </small>
-                    <button
-                      type="button"
-                      className="btn btn--secondary"
-                      disabled={saving}
-                      onClick={async () => {
-                        setSaving(true);
-                        setError(undefined);
-                        try {
-                          const next = await onReplace(questionIndex);
-                          updateQuestion(questionIndex, () => next);
-                        } catch {
-                          setError("生成替换题失败，原题已保留");
-                        } finally {
-                          setSaving(false);
-                        }
-                      }}
-                    >
-                      AI 换题
-                    </button>
+                    {originalQuestion && task ? (
+                      <small>
+                        {task.kc.name} › {task.point.name}
+                      </small>
+                    ) : (
+                      <label>
+                        关联考点
+                        <select
+                          value={pointId}
+                          disabled={saving}
+                          onChange={(event) =>
+                            updateItem(questionIndex, (row) => ({ ...row, pointId: event.target.value }))
+                          }
+                        >
+                          {points.map((pt) => (
+                            <option key={pt.id} value={pt.id}>
+                              {kcById.get(pt.kcId)?.name ?? "知识点"} › {pt.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                    <div className="quiz-editor-card-actions">
+                      {originalQuestion && savedIndex >= 0 && (
+                        <button
+                          type="button"
+                          className="btn btn--secondary"
+                          disabled={saving}
+                          onClick={async () => {
+                            setSaving(true);
+                            setError(undefined);
+                            try {
+                              const next = await onReplace(savedIndex);
+                              updateQuestion(questionIndex, () => next);
+                            } catch {
+                              setError("生成替换题失败，原题已保留");
+                            } finally {
+                              setSaving(false);
+                            }
+                          }}
+                        >
+                          AI 换题
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--sm quiz-editor-remove"
+                        disabled={saving || items.length <= 3}
+                        title={items.length <= 3 ? "末测至少保留 3 道题" : "删除这道题"}
+                        onClick={() => removeQuestion(questionIndex)}
+                      >
+                        删除此题
+                      </button>
+                    </div>
                   </div>
-                  <details>
-                    <summary>
-                      命题依据 · {source ? `第 ${source.order} 页 · ${source.title}` : "来源页已变更"} · {task.action} · {task.complexity}
-                    </summary>
-                    {!unchanged && <p>题目已调整，请同步核对下方思考提示、逐项理由与解析。</p>}
-                    {task.reasons?.map((reason, i) => (
-                      <p key={i}>
-                        {String.fromCharCode(65 + i)}　{reason}
-                      </p>
-                    ))}
-                  </details>
-                  <label className="confirm-check">
-                    <input
-                      type="checkbox"
-                      disabled={saving}
-                      checked={withdrawn.includes(originalQuestion.id)}
-                      onChange={(event) => toggleWithdrawn(originalQuestion.id, event.target.checked)}
-                    />
-                    原题有误，修正后从历史成绩中排除此题
-                  </label>
+                  {originalQuestion && task && (
+                    <details>
+                      <summary>
+                        命题依据 · {source ? `第 ${source.order} 页 · ${source.title}` : "来源页已变更"} · {task.action} · {task.complexity}
+                      </summary>
+                      {!unchanged && <p>题目已调整，请同步核对下方思考提示、逐项理由与解析。</p>}
+                      {task.reasons?.map((reason, i) => (
+                        <p key={i}>
+                          {String.fromCharCode(65 + i)}　{reason}
+                        </p>
+                      ))}
+                    </details>
+                  )}
+                  {originalQuestion && (
+                    <label className="confirm-check">
+                      <input
+                        type="checkbox"
+                        disabled={saving}
+                        checked={withdrawn.includes(originalQuestion.id)}
+                        onChange={(event) => toggleWithdrawn(originalQuestion.id, event.target.checked)}
+                      />
+                      原题有误，修正后从历史成绩中排除此题
+                    </label>
+                  )}
                   <label>
                     题干
                     <textarea
@@ -302,6 +410,16 @@ export function QuizEditDialog({
               );
             })}
           </div>
+          {items.length < 5 && points.length > 0 && (
+            <button
+              className="quiz-editor-add-question"
+              type="button"
+              disabled={saving}
+              onClick={addQuestion}
+            >
+              ＋ 添加题目（当前 {items.length} / 5 题，最多 5 题）
+            </button>
+          )}
           {retired.length > 0 && (
             <details className="quiz-retired-history">
               <summary>历史旧题（已替换，可补做撤回 · {retired.length} 题）</summary>
@@ -345,4 +463,6 @@ export function QuizEditDialog({
       </section>
     </div>
   );
+
+  return typeof document !== "undefined" ? createPortal(dialogNode, document.body) : dialogNode;
 }

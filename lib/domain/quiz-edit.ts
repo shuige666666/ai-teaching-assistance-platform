@@ -20,12 +20,18 @@ export const EditableQuizQuestionSchema = z.object({
   }
 });
 
+export const EditQuizQuestionItemSchema = EditableQuizQuestionSchema.safeExtend({
+  sourceQuestionId: z.string().min(1).optional(),
+  pointId: z.string().min(1).optional(),
+});
+
 export const EditQuizSceneInputSchema = z.object({
   expectedRevision: z.number().int().nonnegative(),
   withdrawQuestionIds: z.array(z.uuid()).max(20).optional(),
   confirmQuizUpdate: z.literal(true),
-  questions: z.array(EditableQuizQuestionSchema).min(3).max(5),
+  questions: z.array(EditQuizQuestionItemSchema).min(3).max(5),
 }).strict();
 
 export type EditQuizSceneInput = z.infer<typeof EditQuizSceneInputSchema>;
 export type EditableQuizQuestion = z.infer<typeof EditableQuizQuestionSchema>;
+export type EditQuizQuestionItem = z.infer<typeof EditQuizQuestionItemSchema>;

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { findQuizScene } from "@/lib/domain/assessment";
+import { findQuizScene, getCourseAssessmentPlan } from "@/lib/domain/assessment";
 import type { Course } from "@/lib/domain/schemas";
 import { QuizEditDialog, type RetiredQuestionItem } from "./quiz-edit-dialog";
 
@@ -14,6 +14,7 @@ export function FinalEditor({
   const [open, setOpen] = useState(false);
   const [retired, setRetired] = useState<RetiredQuestionItem[]>([]);
   const scene = findQuizScene(course);
+  const plan = getCourseAssessmentPlan(course);
   if (!scene) return null;
   const url = `/api/courses/${course.id}/scenes/${scene.outlineId}/quiz`;
 
@@ -38,6 +39,8 @@ export function FinalEditor({
       {open && (
         <QuizEditDialog
           scene={scene}
+          kcs={plan?.kcs ?? []}
+          points={plan?.points ?? []}
           retired={retired}
           sources={course.outlines.map(({ id, order, title }) => ({ id, order, title }))}
           onClose={() => setOpen(false)}
