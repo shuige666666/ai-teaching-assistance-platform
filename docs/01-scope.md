@@ -7,6 +7,8 @@
 > 2026-10-24 范围增补：经用户确认，教学材料驱动生成进入当前实现范围，支持文字型 PDF、Markdown、TXT、课程内原文持久化、按页来源规划和课堂片段查看。本文 4.2 的排除项仍描述历史 v0.3 边界；扫描 OCR、Word/PPTX 导入、图片复用和向量知识库继续后置。当前交付细节见 [教学材料驱动生成](stage-plans/material-driven-generation.md)。
 >
 > 2026-12-07 范围增补：课堂侧边 Agent 统一升级为「智能对话」工作区，在同一侧栏和会话历史中提供「答疑讲解」（默认，服务端只读隔离）与「课程修订」双模式，补充教材原文只读查阅（`read_materials`）与正文 KaTeX 数学公式渲染；不改数据库表结构，不引入多智能体或外部联网搜索。细节见 [M12 方案](stage-plans/m12-conversational-course-revision-agent-plan.md)。
+>
+> 2026-12-17 范围增补（Stage 4.5 / 4.6，已完成）：课程末测（3～5 题）、独立专项巩固练习（`/practice/[courseId]`，5～8 题）、两级知识点图谱（KC → 细分考点，`KnowledgeMapEditor`）与 Course v7 单版本契约已全部进入当前正式实现范围；详见 [Stage 4.5 方案](stage-plans/stage-4.5-quiz-and-practice.md)、[Stage 4.6 方案](stage-plans/stage-4.6-knowledge-components.md)、[数据库结构说明](database-schema.md) 与 [接口参考文档](api-reference.md)。
 
 ## 1. 核心结论
 

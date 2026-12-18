@@ -1,6 +1,6 @@
 # 06. 复刻实施路线图
 
-> 文档状态：v0.4 设计基线
+> 文档状态：v0.4 设计基线（后续已连续完成教学材料驱动生成、智能对话双模式、Stage 4.5 与 Stage 4.6；最新全局进度见 [../DEVELOPMENT.md](../DEVELOPMENT.md) 与 [07-development-status.md](07-development-status.md)）
 > 适用范围：`ai-teaching-assistance-platform` 工程基线与课程质量增强
 > 总目标：任何时候都保留一个可运行、可演示、可回退到 mock 的系统。
 

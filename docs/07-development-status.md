@@ -8,23 +8,21 @@
 项目已完成 **M1～M11**、**M12.0～M12.4 的对话式课程修订工程主链**、**生成运行指标/用量面板增强**和**轻量课程库管理**。M12.2/M12.3 已在隔离副本上完成一轮真实 DeepSeek 结构验收，并保留失败/澄清案例；M12.4 已完成课程/对话双栏、场景联动和会话管理。首页现在支持单层文件夹筛选、课程移动、名称编辑与警示遮罩确认删除，文件夹及归属使用独立表。生成指标可以独立回答一次整课生成、继续批次和失败重试的耗时、调用、repair、token 覆盖与结果，不把这些历史写入 Course 聚合。教学内容、视觉可用性和互动语义仍需人工判断，专业幻灯片编辑器继续后移为 MX。当前默认 mock 路径不需要模型 Key 和模型网络，正式课程仍以本机 MySQL 为唯一来源：
 
 ```text
-首页填写主题、选择 4～8 个场景（默认 5 个）并可选展开高级要求
-  → 在 MySQL 创建带 provisional CourseBrief 的 v4 draft 课程
-  → 大纲页选择 off/required 互动模式；outline.v2.3 同一次调用检测明确要求并生成带角色的大纲
+首页填写主题、选择 4～8 个场景（默认 5 个），可选展开高级要求与上传 PDF/MD/TXT 教材
+  → 在 MySQL 创建带 provisional CourseBrief 的 v7 draft 课程
+  → outline.v2.7 同一次调用生成带角色的大纲、教材来源绑定与 KC/考点建议
   → 服务端按设置 > 描述 > 默认值复算 Brief，再执行 Schema、语义门与必要时一次模型修复
   → 用 operation id + expectedRevision 短事务提交 outline_ready
-  → 人工编辑并由服务端复验、保存、确认
-  → 按 outline 顺序逐个登记和生成 slide / quiz / interactive
-  → 每场独立解析、语义校验、装配 Action 并短事务提交
-  → 单场失败时保留其他结果、继续后续场景并显式重试
+  → 人工编辑大纲、在 KnowledgeMapEditor 审核知识点并配置末测题量（3～5 题）后确认
+  → 按 outline 顺序逐个生成 slide / interactive / quiz（末测走 scene-quiz.v3.3 批出题与盲解复核）
+  → 每场独立解析、语义校验、装配 Action 并短事务提交；单场失败隔离并支持显式重试
   → 至少一个场景成功后可进入部分课堂预览；全部完成才标记 ready
-  → 课堂按 Action 自动播放、暂停、继续和重播
-  → quiz 停在 awaitingLearner，服务端判分并写入 quiz_attempts
-  → 重启 Next.js 后从 MySQL 恢复课程
-  → generation_runs 保留本次生成事实，/settings 聚合展示用量
+  → 课堂按 Action 分段播放讲解与元素高亮、操作隔离互动沙箱、使用「智能对话」双模式
+  → 末测答卷与 /practice/[courseId] 独立练习经 QuizSessionRepository 持久化与服务端判分
+  → 重启 Next.js 后从 MySQL 恢复课程与答卷进度
+  → generation_runs 保留本次生成事实（删课保留标题快照），/settings 聚合展示用量
   → 课堂页将课程 PPTX 与 interactive HTML 组装为 ZIP 并触发下载（纯只读）
-  → 显式删除课程及其关联测验记录
-  → CI 使用临时 MySQL 重跑同一套 mock 质量门
+  → 本地使用 pnpm verify / pnpm verify:full（连接 MySQL + mock Chromium E2E）执行自动化质量门
 ```
 
 MySQL 现在是课程事实的唯一运行时来源。`InMemoryCourseRepository` 仍用于不依赖数据库的单元测试，但正式 `.env.local` 使用 `COURSE_REPOSITORY=mysql`，不会在数据库失败时静默切换到内存。
@@ -44,7 +42,7 @@ MySQL 现在是课程事实的唯一运行时来源。`InMemoryCourseRepository`
 
 2026-12-17 Stage 4.6 知识点分层、Course v7 单版本收口、真实模型评测与课程库重建（4.6A～4.6F 全部完成）：
 - **4.6A～4.6D 与 011 用量保留（方案 2B）**：全量收敛到 `CURRENT_SCHEMA_VERSION = 7`，清理旧版兼容代码、`quiz-attempts` 路由及 `QuizRenderer`；新增 `outline.v2.7` KC 建议与简化两态四操作 `KnowledgeMapEditor`、`scene-quiz.v3.3`、独立 `QuizSessionRepository`、练习 `scope`（`all / kcs+preferPointIds / points`）与防抖草稿/错误同步恢复/按 KC 分组回顾/讲解回看返回横幅；`011` 迁移通过 `course_id ON DELETE SET NULL` + `course_title_snapshot` 保留已删课历史用量。
-- **4.6E 真实 DeepSeek 评测**：在隔离库 `ai_teaching_v7_dev` 完成 *Java 线程池* 与 *栈与队列* 全链路冒烟、Stage 5 离线映射重构样例 [stage5-mapping-sample.json](eval/runs/quiz46/stage5-mapping-sample.json)，并在 6 门冻结公开课上完成 `scene-quiz.v3.3` 对照评测（14/18 组交付，51 题双版本配对难度匹配由 60.8% 升至 64.7%，`weak=0`、`lengthCue=0`）。
+- **4.6E 真实 DeepSeek 评测**：在隔离库 `ai_teaching_v7_dev` 完成 *Java 线程池* 与 *栈与队列* 全链路冒烟、Stage 5 离线映射重构样例 `eval/runs/quiz46/stage5-mapping-sample.json`（本地评测归档产物，Git 忽略），并在 6 门冻结公开课上完成 `scene-quiz.v3.3` 对照评测（14/18 组交付，51 题双版本配对难度匹配由 60.8% 升至 64.7%，`weak=0`、`lengthCue=0`）。
 - **4.6F 原库清理与 9 门正式 v7 课程重建**：备份原库 `ai_teaching` 并完成 `010`+`011` 迁移后事务删除 47 门 v1–v5 旧课，15 条历史 `generation_runs` 完整保留且调用与 token 总量精确对账；串行生成 9 门正式 `ready` v7 课程（含 2 门外部未调优新课 *二分查找与边界处理* 与 *操作系统虚拟内存与分页机制*，共 30 个 `confirmed` KC、98 个考点、0 `provisional`、36 道末测盲审全部 `weak=0, repeat=""`），库内 `quiz_sessions=0, quiz_attempts=0`，详见 [stage-4.6-evaluation.md](stage-plans/stage-4.6-evaluation.md)。
 
 2026-12-07 课堂「智能对话」双模式与对话优化：顶栏与抽屉统一更名为「智能对话」，同一侧栏与会话历史支持切换「答疑讲解」（默认，只读）与「课程修订」双模式，零数据库迁移。答疑模式在服务端物理屏蔽所有写工具并在执行层兜底拦截，同时将 `CourseBrief`、紧凑页面目录和当前页精简内容/讲稿快照注入上下文；新增只读工具 `read_materials`（有上传材料时动态注册）以按页来源或关键词查阅 `course_materials` 原文；正文 Markdown 接入 `katex` / `remark-math` / `rehype-katex`（不开放 `rehype-raw`），预处理兼容 `\[...\]`、`\(...\)` 与独立单行 `$$...$$` 并跳过代码块；顺手修复中文输入法合成态回车误发、流式末帧 `choices: []` 丢弃 `usage`、`visibleSceneText` 富文本标签影响 `grep_stage`、历史用户消息缺少当时页标注，补齐 `read_stage(schemaFor)` 的 `code / shape / line` 示例，按模式区分温度（答疑 `0.4` / 修订 `0.2`），并清理 M10 遗留旧「修订本场」弹窗死代码。验证：`pnpm lint`（0 error）、`tsc --noEmit`、`pnpm test`（41 文件 / 255 项）、`pnpm test:db`（26 项真实 MySQL）、`pnpm build` 与 Chromium E2E（1/1，控制台 0 error）全部通过；另在隔离临时课程上完成 5 轮真实 `deepseek-v4-flash` 浏览器实测（覆盖默认答疑与公式渲染、`read_materials` 原文参数引用、答疑模式防误改、同会话切修订模式 `read → patch → read` 实时刷新讲稿、跨页测验不剧透引导、全部轮次 token 统计与刷新恢复，临时课程测后已清理；并在实测中发现并修复 DeepSeek 独立单行 `$$...$$` 被 `remark-math` 识别为行内公式而非 `.katex-display` 块级公式的问题）。真实教学内容质量仍需人工核对。
@@ -204,7 +202,7 @@ Quiz 已升级为 Course v5 / `scene-quiz.v2`：AI 可按教学需要生成 sing
 
 课程范围已改为 4～8 场景、默认 5。大纲页由用户选择 off/required，默认关闭，模型不能自动开启；required 在 4/5～6/7～8 场景下分别允许 1/1～2/1～3 个 interactive，至少 2 个 slide 和 1 个 quiz，首场 slide、互动不相邻。当前 Course v5 自动读取升级 v4；v1～v3 旧行不删除、不迁移，只隐藏并明确拒绝。
 
-`outline.v2.2 → scene-diagram.v1.3 → HTML 后处理 → Scene JSON/MySQL → InteractiveRenderer` 已进入正式链。Prompt 裁剪自 OpenMAIC diagram-content，版权与路径在 THIRD_PARTY_NOTICES.md。首版收敛为点击节点看详情、完成探索和重置；不引入编辑器、导出、第二种 widget 或复杂自动修复。HTML 预算 12,000 tokens、注入后不超过 100 KiB；iframe 只有 allow-scripts，CSP 禁止外部网络，宿主检查 source 和严格 v1 消息。5 秒未 ready、脚本错误、非法消息显示纯文本 fallback，可以跳过，其他场景不受影响。
+`outline.v2.2 → scene-diagram.v1.3 → HTML 后处理 → Scene JSON/MySQL → InteractiveRenderer` 已进入正式链。Prompt 裁剪自 OpenMAIC diagram-content，MIT 许可与参考来源见根目录 README 与 DEVELOPMENT 说明。首版收敛为点击节点看详情、完成探索和重置；不引入编辑器、导出、第二种 widget 或复杂自动修复。HTML 预算 12,000 tokens、注入后不超过 100 KiB；iframe 只有 allow-scripts，CSP 禁止外部网络，宿主检查 source 和严格 v1 消息。5 秒未 ready、脚本错误、非法消息显示纯文本 fallback，可以跳过，其他场景不受影响。
 
 101 项单元测试（18 文件）及 13 项 MySQL 集成测试覆盖新契约与持久化；production build 和 Chromium E2E 1/1 已通过。E2E 包含互动操作、重置、完成、伪造来源忽略、非法消息降级、quiz 和刷新恢复。真实浏览器探针确认父 DOM 与 localStorage 被 SecurityError 阻止，外部 fetch 被 CSP 阻止；注入脚本错误进入 STATIC FALLBACK。
 
@@ -212,7 +210,9 @@ Quiz 已升级为 Course v5 / `scene-quiz.v2`：AI 可按教学需要生成 sing
 
 最终 `scene-diagram.v1.3` 样例为“事务状态转换图：开始、提交与回滚”，courseId=`a3dfc090-4bc0-41c4-8da3-4e0b96af7225`，Course v4/revision 10/ready。大纲和四个场景全部一次调用通过、0 repair；互动 13,856ms。真实 Chromium 验证四个节点、完成事件、播放器完成、宿主重置和刷新恢复；1280×720 课堂下 iframe 为 821×387，文档同尺寸且无滚动溢出。最终 `pnpm verify:full` 通过 101 项单元测试、13 项 MySQL 集成测试、production build、Chromium E2E 1/1。当时 diagram 基础版退出验收完成；生成内容的教学与视觉质量仍需人工评价，不承诺所有新 HTML 无逻辑或版式错误。
 
-### 2.2 当前系统能力快照
+### 2.2 早期系统能力快照（M6 基线留档）
+
+> 本节保留 M6 阶段形成的基础设施验收快照；当前最新 **Course v7 / 12 张业务表 / 21 个接口** 结构请直接查阅 [database-schema.md](database-schema.md) 与 [api-reference.md](api-reference.md)。
 
 #### 数据库与仓储
 
@@ -416,4 +416,4 @@ M8 已完成 OpenMAIC 幻灯片纵向链的范围裁剪。Course 当前版本升
 
 真实 DeepSeek 校准先复现了 `deepseek-v4-flash` 默认 high thinking 把 8,000/12,000 token 消耗在隐藏推理、最终 content 为空或截断的问题。适配器现只对首轮 `scene` 关闭 thinking，大纲与 repair 保持默认推理。调整后 HTTP 缓存、TCP 拥塞控制、二分查找三个主题首场均一次通过、0 repair，耗时 8,001～10,822ms，输出 1,421～2,088 tokens，生成 9～15 个元素；额外二分查找第二场也一次通过，仅一条 width 超限的 line 被局部丢弃。3 门课程的 4 个已保存场景已归档为 MHTML，运行目录为 `eval/runs/m8-slide-v0.4/2026-08-30T09-23-19-191Z/`，没有 PNG 或自动视觉评分。
 
-M8 最终 `pnpm verify:full` 已通过：17 个文件、85 项单元测试，11 项 MySQL 集成测试，production build 和 Chromium E2E 1/1。OpenMAIC 固定提交与 MIT 许可已记录在根目录 `THIRD_PARTY_NOTICES.md`。下一步是 M9：独立裁剪 diagram Prompt、HTML 后处理和 iframe Renderer，形成一个自包含 diagram 闭环，不引入 LangGraph、多智能体、多模态、RAG、媒体或第二种 widget。
+M8 最终 `pnpm verify:full` 已通过：17 个文件、85 项单元测试，11 项 MySQL 集成测试，production build 和 Chromium E2E 1/1。OpenMAIC 固定提交与 MIT 许可声明后续已整合至根目录 `README.md` 与 `DEVELOPMENT.md`。下一步是 M9：独立裁剪 diagram Prompt、HTML 后处理和 iframe Renderer，形成一个自包含 diagram 闭环，不引入 LangGraph、多智能体、多模态、RAG、媒体或第二种 widget。

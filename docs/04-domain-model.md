@@ -1,8 +1,8 @@
 # 04. 领域模型与数据契约
 
-> 文档版本：0.4
+> 文档版本：0.4（历史演进记录；当前最新 **Course v7** 数据契约与 MySQL 12 张表完整结构请直接查阅 [数据库结构说明](database-schema.md)）
 > 目标：为页面、API、生成管线、播放器和 MySQL Repository 提供唯一数据语言。  
-> 状态说明：Course schemaVersion 3、CourseBrief、SceneOutlineV2 与只读 Slide/PPTElement 已进入正式调用链；第 1～15 节保留 v0.3 基础契约说明，第 16 节记录 v0.4 增量。冲突时以 `lib/domain` 中的 TypeScript + Zod 为可执行来源。
+> 状态说明：本文第 1～19 节记录 v0.3 → v0.4/v5 的模型演进设计；当前运行时已全面收敛至 `CURRENT_SCHEMA_VERSION = 7`（移除旧版 v4→v5 升级，新增 `AssessmentPlan` / `KnowledgeComponent` / `Point`、`quiz_sessions`、`quiz_withdrawals` 与 `course_materials`），冲突时以 [database-schema.md](database-schema.md) 及 `lib/domain/` 中的 TypeScript + Zod 源码为准。
 
 ## 1. 建模原则
 

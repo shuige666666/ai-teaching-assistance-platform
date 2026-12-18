@@ -69,7 +69,7 @@ Stage 4.6E（隔离库真实评测）与 Stage 4.6F（原库清理与 v7 课程�
 
 ## 4. Stage 4.6E-3：Stage 5 离线映射样例验证
 
-已从隔离库 `Java 线程池` 的真实 `quiz_sessions` 与 `quiz_attempts` 重构脱敏样本 [stage5-mapping-sample.json](file:///E:/Study/毕业设计/ai-teaching-assistance-platform/eval/runs/quiz46/stage5-mapping-sample.json)（共 10 条真实作答记录 + 1 条 `provisional` 过滤示范）：
+已从隔离库 `Java 线程池` 的真实 `quiz_sessions` 与 `quiz_attempts` 重构脱敏样本 `eval/runs/quiz46/stage5-mapping-sample.json`（本地评测归档产物，Git 忽略；共 10 条真实作答记录 + 1 条 `provisional` 过滤示范）：
 - `eligible_independent`: 8 条（`kcStatus = "confirmed"` 且 `usedHint = false`，`stem` 仅含 `question.prompt`，`knowledgePoints` 固定 `kc-name-v1`）。
 - `excluded_used_hint`: 1 条（保留记录但标注辅助作答，不计入独立首答序列）。
 - `excluded_withdrawn`: 1 条（模拟教师事后撤回旧题版本后的排除行为）。

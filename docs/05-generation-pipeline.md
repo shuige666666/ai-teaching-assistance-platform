@@ -4,7 +4,9 @@
 > 前置文档：[03-architecture.md](03-architecture.md)、[04-domain-model.md](04-domain-model.md)  
 > 核心原则：模型输出先经过不可信边界，再进入领域装配和持久化。
 
-> 实现状态（2026-09-05）：outline.v2.4、scene-slide.v2.4、scene-quiz.v2 与 scene-diagram/simulation/game/code.v2.3 已接入正式路径。scene-slide.v2.2 在四类元素基础上新增 chart/table 数据元素、shape 渐变与 pathFormula 预设、按 courseId 确定性选择的主题预设，并移植 OpenMAIC 的量化排版规则、装饰线配方、整页示例与输出前自检清单。v2.3/v2.4 进一步移植上游 requirements-to-outlines 的可视化规划机制：大纲阶段用 [Chart]/[Table] 标记把图表/表格需求写入 slide 页 keyPoints，场景阶段按标记落实为真实元素；v2.4 同时把 mechanism 页的连线要求改为按内容关系条件触发，并增加连线工艺规范（边到边、长度下限、禁止色条拼接）。quiz 支持单选和多选，答案统一为索引/ID 数组并采用完全匹配判分；人工编辑题目不调用模型。
+> 最新实现状态（2026-12-17）：大纲已升级为 `outline.v2.7`（在同一次调用中规划场景、教学材料来源 `sourceBlockIds` 与 `knowledgeComponents` / 细分考点建议）；测验与独立练习出题已升级为 `scene-quiz.v3.3`（[`question-batch.ts`](../lib/generation/question-batch.ts) + [`question-quality.ts`](../lib/generation/question-quality.ts)），支持分批命题、多余字段剥离、语义去重与独立盲解答案复核，详情见 [Stage 4.6 方案](stage-plans/stage-4.6-knowledge-components.md) 与 [Stage 4.6E/F 报告](stage-plans/stage-4.6-evaluation.md)。
+
+> 历史实现状态（2026-09-05）：outline.v2.4、scene-slide.v2.4、scene-quiz.v2 与 scene-diagram/simulation/game/code.v2.3 已接入正式路径。scene-slide.v2.2 在四类元素基础上新增 chart/table 数据元素、shape 渐变与 pathFormula 预设、按 courseId 确定性选择的主题预设，并移植 OpenMAIC 的量化排版规则、装饰线配方、整页示例与输出前自检清单。v2.3/v2.4 进一步移植上游 requirements-to-outlines 的可视化规划机制：大纲阶段用 [Chart]/[Table] 标记把图表/表格需求写入 slide 页 keyPoints，场景阶段按标记落实为真实元素；v2.4 同时把 mechanism 页的连线要求改为按内容关系条件触发，并增加连线工艺规范（边到边、长度下限、禁止色条拼接）。quiz 支持单选和多选，答案统一为索引/ID 数组并采用完全匹配判分；人工编辑题目不调用模型。
 
 ## 1. 设计结论
 

@@ -1,6 +1,6 @@
 # 08. 部署、恢复与验收手册
 
-> 适用范围：第 1～7 节记录已完成的 M6/M6.5 本机或受信任网络交付；第 8 节持续记录 M7～M12、PPT 可编辑保真优化及生成运行指标/用量面板的增量验收。当前版本没有账户与权限系统，不允许直接暴露到公网。
+> 适用范围：第 1～7 节记录已完成的 M6/M6.5 本机或受信任网络交付；第 8 节持续记录 M7～M12、PPT 可编辑保真优化及生成运行指标/用量面板的增量验收；**当前 Course v7 / Stage 4.5～4.6 最新迁移（`001`～`011`）、`/practice/[courseId]`、9 门正式建课与真实 DeepSeek 评测验收见 [Stage 4.6E/F 验收报告](stage-plans/stage-4.6-evaluation.md)、[数据库结构说明](database-schema.md) 与 [接口参考文档](api-reference.md)**。当前版本没有账户与权限系统，不允许直接暴露到公网。
 
 ## 1. 最小生产启动
 
@@ -19,7 +19,7 @@ pnpm start
 
 - `GET /api/health/database`：确认 MySQL 数据库名和版本；
 - `GET /api/health/config`：确认当前 mode、provider、model 和超时配置；该接口不返回 Key 或 Base URL；
-- `/`：创建一门 4～8 场景 mock 课程，完成大纲、场景、播放和测验。
+- `/`、`/generation/[courseId]`、`/classroom/[courseId]`、`/practice/[courseId]`、`/settings`：创建一门 4～8 场景 mock 课程，完成大纲与知识点审核、场景生成、课堂播放、末测作答、独立练习与用量查看。
 
 `pnpm db:migrate` 可以重复执行；已登记的迁移会显示 `skip`。生产运行使用 `pnpm build && pnpm start`，不要把 `pnpm dev` 当作交付启动方式。
 
@@ -48,7 +48,7 @@ pnpm check:export                      # 需先启动 production server；检查
 
 `verify:full` 要求 MySQL 已启动且 `.env.local` 有效。E2E 使用唯一主题创建测试课程，覆盖创建、大纲、导出下载与 ZIP 解包、四个场景、PPT 画布四类元素与 16:9、播放/暂停/继续、quiz、刷新恢复和配置健康检查，并在 `finally` 中删除课程。Playwright 启动的 production server 显式覆盖为 `AI_MODE=mock` 且不复用既有端口服务，因此即使 `.env.local` 当前配置为 remote，也不会由自动验收触发付费模型调用。`pnpm check:export` 默认访问 `http://localhost:3100`，也可用 `EXPORT_BASE_URL` 指向 production server；它读取两门已保存的真实 ready 课程并对 ZIP、PPTX 页数/文本、表格、原生图表和互动 HTML 执行失败即退出的结构断言。`output/playwright/` 的失败 trace/截图只用于临时排障；MHTML 仅作为 `1280×720` 固定视口的静态视觉留档，不用于证明离线文件的响应式缩放，实时缩放能力以课堂页面为准。
 
-GitHub Actions 使用临时 MySQL 和 `AI_MODE=mock` 执行相同质量门，不保存真实 Key，也不调用付费 Provider。
+历史阶段曾配置 GitHub Actions CI 使用临时 MySQL 与 `AI_MODE=mock` 执行质量门（工作流文件已在后续提交移除，现统一在本机使用 `pnpm verify:full` 执行）。
 
 ## 4. 备份与恢复
 

@@ -2,7 +2,7 @@
 
 > 文档版本：0.4
 > 前置文档：[01-scope.md](01-scope.md)  
-> 状态说明：FR-001～FR-705 对应已完成的 v0.3；FR-Q101～FR-Q117 的 M7.1 部分已实现并通过 MySQL 与 Chromium 回归，其余 `Q` 与 `I` 需求仍对应 M8～M10 计划，不能提前描述成已实现能力。
+> 状态说明：本文第 1～6 节保留 v0.3/v0.4 基础需求与用例编号；M7～M12、教学材料驱动生成、智能对话双模式、课程末测、两级知识点图谱（`KnowledgeMapEditor`）与 `/practice/[courseId]` 独立巩固练习均已实现并进入正式链路，详见 [Stage 4.5 方案](stage-plans/stage-4.5-quiz-and-practice.md)、[Stage 4.6 方案](stage-plans/stage-4.6-knowledge-components.md) 与 [07-development-status.md](07-development-status.md)。
 
 ## 1. 系统目标
 

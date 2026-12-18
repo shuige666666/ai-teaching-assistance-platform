@@ -15,10 +15,10 @@ import type { Course, CourseSummary } from "@/lib/domain/schemas";
 import { MaterialFilePicker, materialUploadBody, type MaterialUpload } from "./material-file-picker";
 
 const flowSteps = [
-  { icon: PenLine, title: "描述主题", text: "写下要讲的内容，可附讲义或教材" },
-  { icon: ListTree, title: "审核大纲", text: "AI 拟定大纲，你来修改和确认" },
-  { icon: WandSparkles, title: "生成场景", text: "逐场生成讲解、互动与测验" },
-  { icon: Presentation, title: "进入课堂", text: "分段讲解、对话修订、一键导出" },
+  { icon: PenLine, title: "描述主题" },
+  { icon: ListTree, title: "审核大纲" },
+  { icon: WandSparkles, title: "生成场景" },
+  { icon: Presentation, title: "进入课堂" },
 ];
 
 const topicSuggestions = ["TCP 拥塞控制", "二分查找算法", "光合作用的两个阶段", "一元函数积分入门"];
@@ -373,10 +373,10 @@ export function HomeWorkspace({
               编排成一堂<mark>课</mark>。
             </h1>
             <ol className="flow-steps">
-              {flowSteps.map(({ icon: Icon, title, text }, index) => (
+              {flowSteps.map(({ icon: Icon, title }, index) => (
                 <li key={title}>
                   <span className={`flow-steps__icon flow-steps__icon--${index + 1}`} aria-hidden="true"><Icon /></span>
-                  <span><strong>{title}</strong><small>{text}</small></span>
+                  <strong>{title}</strong>
                 </li>
               ))}
             </ol>
@@ -439,7 +439,7 @@ export function HomeWorkspace({
                 <summary>
                   <SlidersHorizontal aria-hidden="true" />
                   <span>高级课程要求</span>
-                  <small>可选 · 留空时由描述和默认值补齐</small>
+                  <small>可选</small>
                   <ChevronDown className="disclosure__chevron" aria-hidden="true" />
                 </summary>
                 <div className="disclosure__body form-grid">

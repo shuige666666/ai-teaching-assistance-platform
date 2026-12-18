@@ -1,8 +1,8 @@
 # 03. 系统架构设计
 
-> 文档版本：0.4
+> 文档版本：0.4（基线架构；当前最新 **Course v7 / Stage 4.6** 页面、API 与数据库表结构请对照 [接口参考文档](api-reference.md) 与 [数据库结构说明](database-schema.md)）
 > 前置文档：[01-scope.md](01-scope.md)、[02-requirements.md](02-requirements.md)  
-> 状态说明：M1～M10 当前范围已接入并完成验收。当前为 Course v5、4～8 场景（默认 5）、outline.v2.3、PPTElement slide、单选/多选 quiz 与可选 interactive；M10 已完成 ready 场景修订、失败互动重生成、quiz 人工编辑和新版 slide 单人需求验收，不以配对质量评分作为架构退出门。历史 M7.0 基线不改写。
+> 状态说明：M1～M12 与 Stage 4.5 / Stage 4.6 已接入并完成验收，当前正式运行契约为 Course v7（4～8 场景，含 1 组末测）、`outline.v2.7`（含 KC/考点图谱）、PPTElement slide、四类 interactive 沙箱、智能对话双模式及独立巩固练习 `/practice/[courseId]`。历史 M7.0 基线不改写。
 
 ## 1. 架构结论
 
@@ -303,6 +303,8 @@ flowchart LR
 依赖方向应指向领域层。领域层不能反向导入其他层。
 
 ## 6. 页面与接口
+
+> 下表为 v0.4 阶段的页面与核心路由；当前 **Course v7 / Stage 4.6** 完整 **5 个前端页面路由**（新增 `/practice/[courseId]`、`/settings`）与 **21 个后端 Route Handler**（含 `materials`、`quiz-sessions`、`agent/sessions/*`、`course-folders`、`usage`、`health/*`）请直接查阅 [接口参考文档](api-reference.md)。
 
 ### 页面路由
 
