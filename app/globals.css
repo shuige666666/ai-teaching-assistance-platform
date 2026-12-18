@@ -811,7 +811,7 @@ input:focus-visible + .dropzone { outline: 2px solid var(--primary); outline-off
 }
 /* 幻灯片和互动都按同一槽位的可用宽高显示 16:9 画布。 */
 .scene-canvas-slot { container-type: size; display: flex; flex: 1 1 0; align-items: center; justify-content: center; min-width: 0; min-height: 0; }
-.scene-canvas-window { width: min(100%, 1000px, calc(100cqh * 16 / 9)); aspect-ratio: 16 / 9; }
+.scene-canvas-window { width: min(100%, calc(100cqh * 16 / 9)); aspect-ratio: 16 / 9; }
 .partial-course-notice {
   display: flex; flex: none; align-items: center; gap: 12px; margin: 0 0 14px; padding: 10px 14px;
   border: 1px solid var(--warning-100); border-radius: 12px; background: var(--warning-50); color: var(--warning-700);
